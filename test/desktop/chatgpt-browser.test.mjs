@@ -155,6 +155,36 @@ test('ChatGPT Browser delegation sends a bounded task to a fresh chat and restor
   assert.deepEqual(events.map(event => event.type), ['subagent-start', 'subagent-delta', 'subagent-end']);
 });
 
+test('a failed worker reports its actual reason to the parent panel', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-browser-worker-failure-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const parent = { leaseId: crypto.randomUUID(), epoch: crypto.randomUUID(), browserId: crypto.randomUUID(), tabId: 7,
+    conversationId: crypto.randomUUID(), threadId: 'worker-parent', workspacePath: directory };
+  let selected = parent;
+  const childTab = { id: 8, url: 'https://chatgpt.com/#ankita-opening=worker-opening' };
+  const events = [];
+  const bridge = {
+    view: () => ({ binding: selected, status: 'ready' }),
+    registerWorkerOpening: async () => {}, reportTabs: async () => {},
+    activateWorker: async (_owner, input) => { selected = { ...parent, epoch: crypto.randomUUID(), tabId: input.tabId, conversationId: null, openingId: input.openingId }; return selected; },
+    restoreWorker: async () => { selected = parent; }, releaseWorkerOpening: async () => {}, close: async () => {},
+  };
+  const manager = new DesktopChatGptBrowser({ directory, resourceRoot: fileURLToPath(new URL('../../', import.meta.url)),
+    getContext: threadId => ({ threadId, workspacePath: directory }), emit: event => events.push(event) });
+  t.after(() => manager.close());
+  manager.mode = 'builtin'; manager.threadId = parent.threadId; manager.workspacePath = directory; manager.managedBrowserId = parent.browserId;
+  manager.ownedTabId = parent.tabId; manager.gateway = { close: async () => {} }; manager.gatewayBinding = parent; manager.bridge = bridge;
+  manager.ownedWindow = { open: async () => childTab, close: async () => {}, api: { tabs: { get: async id => id === parent.tabId ? { id, url: `https://chatgpt.com/c/${parent.conversationId}` } : childTab } } };
+  manager.pumpOwned = async () => {}; manager.readNativePreferences = async () => manager.appPreferences;
+  manager.runtime = { closed: false, close: async () => {}, send: async () => { throw new Error('The ChatGPT connection was closed'); } };
+  const receipt = JSON.parse(await manager.runSubagent(parent, { subagent_type: 'explore', description: 'Research the issue', prompt: 'Find evidence.' }, { callId: 'parent-call' }));
+  assert.equal(receipt.status, 'failed');
+  assert.match(receipt.result, /ChatGPT connection was closed/);
+  assert.match(receipt.summary, /ChatGPT connection was closed/);
+  assert.equal(events.at(-1).type, 'subagent-end');
+  assert.match(events.at(-1).summary, /ChatGPT connection was closed/);
+});
+
 test('Chrome companion delegation opens a reported worker tab and restores the original chat', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-chrome-worker-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

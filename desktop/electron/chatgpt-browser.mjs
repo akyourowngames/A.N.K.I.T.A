@@ -381,7 +381,9 @@ export class DesktopChatGptBrowser {
     } catch (error) {
       failure = error;
       status = callContext.signal?.aborted ? BROWSER_WORKER_CANCELLED_STATUS : BROWSER_WORKER_FAILURE_STATUS;
-      resultText = callContext.signal?.aborted ? this.history(String(error?.message ?? error)) : BROWSER_WORKER_FAILED_MESSAGE;
+      resultText = callContext.signal?.aborted || error?.message
+        ? this.history(String(error?.message ?? BROWSER_WORKER_FAILED_MESSAGE))
+        : BROWSER_WORKER_FAILED_MESSAGE;
     } finally {
       try {
         if (worker.binding && bridge === this.bridge) await bridge.restoreWorker(parentBinding, workerId);
