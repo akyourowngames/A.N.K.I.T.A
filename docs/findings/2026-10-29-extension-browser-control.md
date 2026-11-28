@@ -2,6 +2,13 @@
 
 Research and implementation date: 2026-10-29. Status: implemented in source, focused verification recorded below. The user approved implementation and explicitly required one-time pairing across restarts. Extension-store publication and packaged installer checks are not included.
 
+Update — 2026-11-28: `desktop/chatgpt-companion` is now the sole installable
+extension. Its generated manifest and popup include the browser-control modules
+from `desktop/browser-helper`; that source folder no longer has its own
+extension manifest or popup. The original research below describes the initial
+separate implementation, not the current installation steps. See the current
+[browser guide](../guides/browser-use.md#pair-your-signed-in-browser-once).
+
 ## Requested experience
 
 Install Ankita's extension, connect it once, and let Ankita use the existing signed-in browser without repeating the remote-debugging connection prompt. Keep browser tools available to both typed and spoken requests. This is separate from the voice work in PR #71.
@@ -33,7 +40,7 @@ The user explicitly confirmed that pairing is a one-time setup, independent of c
 
 - `src/integrations/browser-plugins.mjs`: the existing `active` connection builds a Chrome DevTools MCP command with `--autoConnect`.
 - `desktop/renderer/src/components/BrowserPluginsSection.tsx`: My session tells users to enable remote debugging and says Chrome asks each time.
-- `desktop/browser-helper/`: existing page-capture extension with authenticated, one-time pairing to `desktop/electron/companion-capture.mjs`. It has no browser-command receiver or debugger permission. Capture pairing must not silently become permission to control pages.
+- `desktop/browser-helper/`: browser-control and explicit page-capture modules paired with `desktop/electron/companion-capture.mjs`. The installable manifest now lives only in `desktop/chatgpt-companion/` and combines these modules with the ChatGPT connection.
 - `desktop/chatgpt-companion/`: a separate ChatGPT model-provider bridge. Its sign-in and cookie-transfer grants must retain their current meaning.
 - `tools/browser/session.mjs`: common browser policies, cancellation, operation receipts, per-job ownership and coordination. Preserve these when adding a transport.
 

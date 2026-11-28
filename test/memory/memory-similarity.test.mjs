@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findSimilar, lexicalSimilarity, lexicalRelated, isStale, tokens } from '../../src/memory/memory-similarity.mjs';
+import { findSimilar, lexicalSimilarity, lexicalRelated, isStale, effectiveConfidence, EFFECTIVE_CONFIDENCE_FLOOR, tokens } from '../../src/memory/memory-similarity.mjs';
 
 const facts = () => [
   { id: 'pg', text: 'I use Postgres', kind: 'preference' },
@@ -96,4 +96,20 @@ test('staleness ignores pins and needs a real elapsed window', () => {
   assert.equal(isStale(old, { staleDays: 0 }), false, 'the feature is off when the window is zero');
   assert.equal(isStale({ text: 'c', lastRecalledAt: new Date().toISOString(), updatedAt: old.updatedAt }, { staleDays: 90 }), false,
     'a recent recall keeps a fact fresh');
+});
+
+test('effective confidence decays smoothly after the stale window without changing stored confidence', () => {
+  const now = Date.now();
+  const fresh = { confidence: 0.8, updatedAt: new Date(now - 30 * 86400000).toISOString() };
+  const old = { confidence: 0.8, updatedAt: new Date(now - 365 * 86400000).toISOString() };
+  assert.equal(effectiveConfidence(fresh, { staleDays: 90, now }), 0.8);
+  const discounted = effectiveConfidence(old, { staleDays: 90, now });
+  assert.ok(discounted < old.confidence);
+  assert.ok(discounted > old.confidence * EFFECTIVE_CONFIDENCE_FLOOR, 'an old fact remains useful evidence above the decay floor');
+  assert.equal(effectiveConfidence({ ...old, always: true }, { staleDays: 90, now }), old.confidence,
+    'pins are not discounted');
+  assert.equal(effectiveConfidence({ confidence: 0.8 }, { staleDays: 90, now }), 0.8,
+    'a missing timestamp is not discounted');
+  assert.equal(effectiveConfidence(old, { staleDays: 0, now }), old.confidence,
+    'disabled staleness has no confidence decay');
 });

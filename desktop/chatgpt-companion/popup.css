@@ -11,12 +11,13 @@
   --attention: #e6be84;
   --popup-width: 340px; /* CSS pixels: compact Chrome toolbar popup. */
   --popup-max-height: 560px; /* CSS pixels: expanded legacy setup stays within the browser viewport. */
+  min-width: var(--popup-width);
   background: var(--canvas);
   color: var(--text);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { width: var(--popup-width); max-width: 100vw; margin: 0; }
+body { width: var(--popup-width); min-width: var(--popup-width); margin: 0; }
 main { display: grid; gap: 16px; max-height: var(--popup-max-height); padding: 20px; overflow-y: auto; scrollbar-width: none; }
 main::-webkit-scrollbar { display: none; }
 .brand { display: flex; align-items: center; gap: 10px; }
@@ -48,6 +49,15 @@ input, select { width: 100%; min-width: 0; min-height: 38px; padding: 9px 10px; 
 .sign-in p, .advanced p { margin: 0 0 10px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .notice { margin: 0; color: var(--attention); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .advanced { padding-top: 13px; border-top: 1px solid var(--edge); }
+.browser-control { padding-top: 13px; border-top: 1px solid var(--edge); }
+.browser-control[open] > summary { margin-bottom: 12px; color: var(--text); }
+.browser-control-note { margin: 0 0 10px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.browser-connection { margin: 8px 0; color: var(--attention); font-size: 12px; line-height: 1.45; }
+.browser-control textarea { width: 100%; min-height: 68px; resize: vertical; padding: 9px 10px; border: 1px solid var(--edge); border-radius: 8px; color: var(--text); background: var(--canvas); font: inherit; font-size: 12px; }
+.browser-control section, .browser-control > div { display: grid; gap: 8px; }
+.browser-control section label { margin: 0; }
+.browser-control #browser-unpair { width: auto; justify-content: flex-start; }
+.browser-status { min-height: 18px; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 summary { width: fit-content; color: var(--muted); font-size: 11px; cursor: pointer; }
 .advanced[open] summary { margin-bottom: 12px; color: var(--text); }
 footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; line-height: 1.5; }

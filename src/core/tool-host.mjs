@@ -21,21 +21,26 @@ import { TOOL_RESULT_MODE, NATIVE_TOOL_SURFACES } from '../integrations/chatgpt-
 import { c, preview, short, clip } from './ui.mjs';
 import { renderDiff } from '../../tools/shared/_diff.mjs';
 import { name as TOOL_DISCOVERY_NAME } from '../../tools/find-tools.mjs';
-import { SUBAGENT_TOOL } from './subagents/registry.mjs';
+import { SUBAGENT_CONTROL_TOOL, SUBAGENT_MESSAGE_BYTES, SUBAGENT_PARENT_TARGET, SUBAGENT_SEND_ACTION, SUBAGENT_TOOL } from './subagents/registry.mjs';
 import { runtimeVoiceTool, runtimeToolFlag } from './runtime-tools.mjs';
 import { SKILL_MANAGER_TOOL } from '../skills/manager.mjs';
 
 export const TOOL_UI = { ...c, preview, short, clip };
 TOOL_UI.diff = (oldText, newText, opts = {}) => renderDiff(oldText, newText, { ui: TOOL_UI, ...opts });
+export const TOOL_HOST_EVENT = Object.freeze({ call: 'tool-call', result: 'tool-result' });
 
 // Calls/request: shared with the API loop so browser hosts use the same limits.
 export const MAX_TOOL_CALLS = 60;
 export const MAX_WEB_SEARCHES_PER_TURN = 6;
 export const MAX_REPEAT_CALLS = 3;
 const FILE_WORKER_TOOLS = new Set(['search_files', 'glob', 'list_dir', 'read_file']);
-const NATIVE_CONNECTION_MANAGEMENT_TOOLS = new Set(['mcp_manage', 'composio']); // Native models use already connected capabilities; the desktop owner controls global connection settings.
+const NATIVE_CONNECTION_MANAGEMENT_TOOLS = new Set(['mcp_manage', 'composio']); // Global connection controls are available only to the explicit full Core owner.
 const DESKTOP_OWNED_TOOLS = new Set(['browser', 'phone']); // Device-driving families live on the desktop surface; they open real windows and phones.
 const DEFAULT_OUTPUT_COLUMNS = 80; // Terminal columns when no interactive TTY supplies a width.
+const BROWSER_SUBAGENT_DESCRIPTION = 'When the user asks to launch a sub-agent, run one worker in a fresh ChatGPT chat with only its selected tool preset. The parent waits for the result.';
+const BROWSER_WORKER_CONTROL_DESCRIPTION = 'Send progress, questions or findings to the parent agent. This worker cannot list, wait for or cancel other workers.';
+const BROWSER_SUBAGENT_BACKGROUND_DESCRIPTION = 'Background workers are unavailable in ChatGPT Browser mode.';
+const BROWSER_SUBAGENT_BACKGROUND_SCHEMA = Object.freeze({ type: 'boolean', const: false, description: BROWSER_SUBAGENT_BACKGROUND_DESCRIPTION });
 const CANCELLED = 'Action cancelled by user.';
 const DENIED = 'The user denied permission for this action. Do not retry it; ask what to do instead.';
 const MCP_PREFIX = 'mcp__'; // Existing namespaced registry contract.
@@ -90,15 +95,30 @@ export class ToolHost {
   specs(surface = NATIVE_TOOL_SURFACES.core) {
     const ctx = this.currentContext();
     if (!Object.values(NATIVE_TOOL_SURFACES).includes(surface)) throw new Error('Unknown native tool surface');
-    const local = specs.filter(spec => !NATIVE_CONNECTION_MANAGEMENT_TOOLS.has(spec.function.name) && (spec.function.name === TOOL_DISCOVERY_NAME || (surface !== NATIVE_TOOL_SURFACES.plugins &&
-      (surface === NATIVE_TOOL_SURFACES.desktop ? DESKTOP_OWNED_TOOLS.has(spec.function.name) : !DESKTOP_OWNED_TOOLS.has(spec.function.name)))) &&
+    const coreAllTools = surface === NATIVE_TOOL_SURFACES.core && ctx.coreAllTools === true;
+    const browserSubagents = ctx.browserSubagents === true && typeof ctx.runSubagent === 'function';
+    const local = specs.filter(spec => (coreAllTools || !NATIVE_CONNECTION_MANAGEMENT_TOOLS.has(spec.function.name)) &&
+      (coreAllTools || spec.function.name === TOOL_DISCOVERY_NAME || !DESKTOP_OWNED_TOOLS.has(spec.function.name)) &&
       (!ctx.allowedTools || ctx.allowedTools.has(spec.function.name)) &&
       (spec.function.name !== SUBAGENT_TOOL || Boolean(ctx.runSubagent)) &&
-      (!ctx.readOnly || isReadOnly(spec.function.name, {}, ctx))).map(spec => ({
-      name: spec.function.name, description: spec.function.description, inputSchema: spec.function.parameters,
+      (spec.function.name !== SUBAGENT_CONTROL_TOOL || typeof ctx.subagentControl === 'function') &&
+      (!ctx.readOnly || isReadOnly(spec.function.name, {}, ctx))).map(spec => {
+      const browserWorker = spec.function.name === SUBAGENT_TOOL && ctx.browserSubagents === true;
+      const parentOnlyControl = spec.function.name === SUBAGENT_CONTROL_TOOL && ctx.parentOnlySubagentControl === true;
+      const controlSchema = parentOnlyControl ? { ...spec.function.parameters, properties: {
+        ...spec.function.parameters.properties,
+        action: { ...spec.function.parameters.properties.action, enum: [SUBAGENT_SEND_ACTION] },
+        subagent_id: { ...spec.function.parameters.properties.subagent_id, const: SUBAGENT_PARENT_TARGET },
+        message: { ...spec.function.parameters.properties.message, maxLength: SUBAGENT_MESSAGE_BYTES },
+      }, required: [...new Set([...(spec.function.parameters.required ?? []), 'subagent_id', 'message'])] } : null;
+      const inputSchema = browserWorker ? { ...spec.function.parameters,
+        properties: { ...spec.function.parameters.properties, background: BROWSER_SUBAGENT_BACKGROUND_SCHEMA } } : spec.function.parameters;
+      return { name: spec.function.name, description: parentOnlyControl ? BROWSER_WORKER_CONTROL_DESCRIPTION : browserWorker ? BROWSER_SUBAGENT_DESCRIPTION : spec.function.description,
+      inputSchema: controlSchema ?? inputSchema,
       annotations: { readOnlyHint: isReadOnly(spec.function.name, {}, ctx) },
-    }));
-    if (surface === NATIVE_TOOL_SURFACES.core) return local;
+      };
+    });
+    if (!coreAllTools) return local;
     const manager = ctx.mcp ?? this.mcp;
     const native = (manager?.specs?.() ?? []).flatMap(spec => {
       const name = spec.function.name, parsed = parseToolName(name), found = manager.findTool(name);
@@ -106,7 +126,7 @@ export class ToolHost {
       if (ctx.readOnly && found.tool.annotations?.readOnlyHint !== true) return [];
       if (isBrowserMcpTool(name, [{ id: parsed?.serverId, tools: found.record?.tools ?? [] }])) return []; // Normal browser operations stay under their managed adapter.
       const computer = parsed?.serverId === COMPUTER_MCP_ID;
-      if (computer !== (surface === NATIVE_TOOL_SURFACES.desktop) || (computer && !COMPUTER_TOOLS.includes(parsed.toolName))) return [];
+      if ((computer && !coreAllTools) || (computer && !COMPUTER_TOOLS.includes(parsed.toolName))) return [];
       return [{ name, description: spec.function.description, inputSchema: spec.function.parameters, annotations: found.tool.annotations ?? {} }];
     });
     return [...local, ...native];
@@ -152,7 +172,7 @@ export class ToolHost {
     if (ctx.allowedTools && !ctx.allowedTools.has(name)) return textResult(ctx.backgroundToolScope
       ? 'Error: This tool is not available in background browser jobs.'
       : 'Error: This tool is not available in this execution context.');
-    this.onEvent?.({ type: 'tool-call', call });
+    this.onEvent?.({ type: TOOL_HOST_EVENT.call, call });
     let result, admitted = false;
     try {
       // A failed durable checkpoint must prevent execution, including MCP writes.
@@ -170,7 +190,7 @@ export class ToolHost {
       try { await ctx.assistantTaskRun?.settled(call, result, ctx); }
       catch (error) { result = textResult(`Error: the action outcome could not be saved: ${error.message}. It may already have happened. Check its effect before retrying.`); }
     }
-    this.onEvent?.({ type: 'tool-result', call, result });
+    this.onEvent?.({ type: TOOL_HOST_EVENT.result, call, result });
     return result;
   }
 

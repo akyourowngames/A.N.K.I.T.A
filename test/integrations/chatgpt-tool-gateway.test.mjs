@@ -153,7 +153,7 @@ test('native generation ownership does not collapse distinct tool calls that reu
   } finally { await gateway.close(); }
 });
 
-test('native surface paths retain separate discovery and exact host-owned request context', async () => {
+test('the unified Core path retains exact host-owned request context and old paths are absent', async () => {
   const owner = { leaseId, threadId: 'host-thread', workspacePath: directory };
   const host = { specs: surface => [{ name: 'fixture_' + surface, inputSchema: { type: 'object' } }],
     execute: async (call, options) => ({ content: [{ type: 'text', text: options.surface }], isError: false }) };
@@ -161,13 +161,17 @@ test('native surface paths retain separate discovery and exact host-owned reques
     assert.equal(id, leaseId); if (resolved) assert.deepEqual(resolved, owner); return host;
   } });
   try {
-    assert.ok(gateway.urls?.desktop, 'desktop and plugin capabilities need separate endpoint paths');
-    for (const surface of ['core', 'desktop', 'plugins']) {
+    assert.deepEqual(Object.keys(gateway.urls), ['core']);
+    for (const surface of ['core']) {
       const client = new McpClient({ transport: 'http', url: gateway.urls[surface], headers: { 'x-request-id': 'surface-native-' + surface } });
       try {
         await client.connect(); assert.deepEqual(client.tools.map(tool => tool.name), ['fixture_' + surface]);
         assert.equal((await client.callTool('fixture_' + surface, { threadId: 'forged', workspacePath: os.tmpdir() })).raw.content[0].text, surface);
       } finally { await client.close(); }
+    }
+    for (const removedSurface of ['desktop', 'plugins']) {
+      const response = await fetch(gateway.url.replace(/\/core$/, '/' + removedSurface), { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+      assert.equal(response.status, 401);
     }
   } finally { await gateway.close(); }
 });

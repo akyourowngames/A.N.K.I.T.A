@@ -126,13 +126,14 @@ not production configuration.
 
 ## Webpage capture and responsiveness — 2026-10-05
 
-The Chrome/Edge helper is in `desktop/browser-helper`. Restart the desktop after
-this change to load its new main-process IPC. In the companion's Settings or the
-desktop mascot's small Browser helper button, choose **Open helper folder**.
-On the browser's Extensions page, enable Developer mode, choose **Load unpacked**,
-and select that folder. Use **Copy pairing code**, then paste into the helper
-popup. Pairing is one-time per browser profile. Browser store publication is not
-part of this change.
+The Chrome/Edge controls are part of the single `desktop/chatgpt-companion`
+extension folder. Restart the desktop after this change to load its new
+main-process IPC. In the companion's Settings or the desktop mascot's small
+Browser helper button, choose **Open ChatGPT Companion folder**. On the browser's
+Extensions page, enable Developer mode, choose **Load unpacked**, and select
+that folder. Open its popup, expand **Browser control and page capture**, and
+paste the pairing code. Pairing is one-time per browser profile. Browser store
+publication is not part of this change.
 
 Drag the selected mascot or a teammate avatar onto an ordinary HTTP/HTTPS
 webpage. The page supplies landing motion and a delivery receipt. Its helper

@@ -19,9 +19,13 @@ export function readSelectedPage(conversationId, config, binding, readback, appI
   const nativeAppTagsReady = Boolean(config.appMentionsGlobal && globalThis[config.appMentionsGlobal]?.active === true);
   if (readback) deliveryReader?.watch(readback, config);
   const delivery = deliveryReader?.snapshot(binding, config) ?? null;
-  if (opening && actualConversation && delivery?.receipt?.conversationId !== actualConversation) return empty;
+  // A dispatched owned Send may move the blank opening to its real chat before
+  // the exact user row is readable. Report that transition so the host can keep
+  // observing the same tab instead of waiting for a receipt that may never arrive.
+  const openingActive = deliveryReader?.openingActive?.(binding, config) === true;
+  if (opening && actualConversation && delivery?.receipt?.conversationId !== actualConversation && !openingActive) return empty;
   const blockedReason = deliveryReader?.blocked(binding, config) ?? null;
-  const unavailable = (reason, pageReady = false) => ({ ...empty, conversationId: actualConversation, accountReady: pageReady, nativeAppTagsReady, requestIds: projectIds(), appSightings, requestEvidence: evidence(), delivery, blockedReason, observationReason: reason });
+  const unavailable = (reason, pageReady = false) => ({ ...empty, conversationId: actualConversation, accountReady: pageReady, nativeAppTagsReady, requestIds: projectIds(), appSightings, requestEvidence: evidence(), delivery, blockedReason, openingActive, observationReason: reason });
   if (!readers) return unavailable(config.observationReasons.readers);
   let pageReady = false;
   try {
@@ -58,6 +62,6 @@ export function readSelectedPage(conversationId, config, binding, readback, appI
     const selected = picker.choices.find(choice => choice.bucket === picker.currentBucket);
     return { conversationId: actualConversation, accountReady: true, nativeAppTagsReady, selectedModel: selected?.id ?? null, selectedEffort: selected?.effort ?? null,
       models: picker.choices.slice(0, config.maxModels).map(choice => ({ id: choice.id, label: choice.label, effort: choice.effort, available: choice.available === true })),
-      requestIds: projectIds(), appSightings, requestEvidence: evidence(), delivery, blockedReason, observationReason: null };
+      requestIds: projectIds(), appSightings, requestEvidence: evidence(), delivery, blockedReason, openingActive, observationReason: null };
   } catch { return unavailable(config.observationReasons.error, pageReady); }
 }

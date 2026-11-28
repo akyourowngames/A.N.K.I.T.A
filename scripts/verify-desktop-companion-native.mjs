@@ -69,9 +69,11 @@ try {
     const packaged = await app.evaluate(({ app }) => ({ packaged: app.isPackaged, resources: process.resourcesPath, version: app.getVersion() }));
     assert.equal(packaged.packaged, true);
     assert.equal(packaged.version, JSON.parse(await fs.readFile(path.join(repo, 'package.json'), 'utf8')).version);
-    const helper = path.join(packaged.resources, 'browser-helper');
-    for (const file of ['manifest.json', 'background.mjs', 'content.js', 'content.mjs', 'popup.html', 'popup.mjs', 'protocol.mjs']) await fs.access(path.join(helper, file));
-    console.log('PASS packaged runtime/version and unpacked Chrome/Edge capture helper resources');
+    const companion = path.join(packaged.resources, 'chatgpt-companion');
+    for (const file of ['manifest.json', 'background.mjs', 'extension-background.mjs', 'popup.html', 'popup.mjs', 'browser-helper/background.mjs',
+      'browser-helper/content.js', 'browser-helper/content.mjs', 'browser-helper/popup-controls.mjs', 'browser-helper/protocol.mjs']) await fs.access(path.join(companion, file));
+    assert.equal(await fs.stat(path.join(packaged.resources, 'browser-helper')).then(() => true, () => false), false, 'the package must not contain a second unpacked helper extension');
+    console.log('PASS packaged runtime/version and one unified Chrome/Edge companion extension');
   }
   await main.screenshot({ path: path.join(fixture, 'desktop.png') });
   const islandCreated = app.waitForEvent('window', { timeout: timeoutMs });

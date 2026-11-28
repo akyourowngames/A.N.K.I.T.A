@@ -10,6 +10,9 @@ export type VoiceState = { sessionId: string | null; threadId: string | null; ac
 export type VoiceStatus = { state: VoiceState; ready: boolean; issues: string[]; microphones: { name: string; alt?: string }[]; microphone: string;
   outputs?: { id: string; name: string }[]; defaultOutput?: string; outputDevice?: string };
 export const VOICE_EVENT: 'voice-state';
+export const DEFAULT_DESKTOP_VOICE_PROVIDER: string;
+export const VOICE_COMPATIBLE_PROVIDER: string;
+export const DESKTOP_VOICE_PROVIDERS: readonly string[];
 export const VOICE_API_REQUIRED_MESSAGE: string;
 export const VOICE_ACTIONS: Readonly<{ status: 'voiceStatus'; snapshot: 'voiceSnapshot'; start: 'voiceStart'; end: 'voiceEnd'; pause: 'voicePause'; resume: 'voiceResume'; cancel: 'voiceCancel'; focus: 'voiceShowMain'; test: 'voiceTestPlayback'; speech: 'voiceSpeechControl' }>;
 export const VOICE_SPEECH_ACTIONS: Readonly<Record<VoiceSpeechAction, VoiceSpeechAction>>;

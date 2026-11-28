@@ -55,7 +55,11 @@ globalThis.fixture.ready = app.whenReady().then(async () => {
   const manager = makeManager(); globalThis.fixture.makeManager = makeManager;
   globalThis.fixture.manager = manager;
   phase('opening');
-  const result = await manager.start({ threadId: 'native-owner', mode: 'builtin' });
+  let result = await manager.start({ threadId: 'native-owner', mode: 'builtin' });
+  if (!manager.view().conversationId) {
+    await manager.openChat(randomUUID());
+    result = { ...result, state: manager.view() };
+  }
   phase('opened'); return result;
 });
 void globalThis.fixture.ready.catch(error => { phase('error: ' + error.message); });

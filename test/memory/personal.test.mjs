@@ -7,7 +7,7 @@ import path from 'node:path';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-personal-'));
 process.env.CONFIG_DIR = dir;
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-const { ProfileStore } = await import('../../src/memory/profile.mjs');
+const { ProfileStore, FACT_PROMPT_CAP } = await import('../../src/memory/profile.mjs');
 const remember = await import('../../tools/personal/remember.mjs');
 const recall = await import('../../tools/personal/recall.mjs');
 const { Agent, buildSystemPrompt } = await import('../../src/core/agent.mjs');
@@ -37,6 +37,26 @@ test('prompt uses only explicit pins and bounds both lines and characters withou
   assert.doesNotMatch(block, /secret unpinned/);
   assert.ok(s.facts[1].text.length > 900);
   assert.match(buildSystemPrompt({}, '.', null, [], block), /Personal memory/);
+});
+
+test('conflicted pins are annotated after the fact cap and clean or unpinned facts stay quiet', () => {
+  const s = new ProfileStore(path.join(dir, 'conflicted-pins.json')).load();
+  const long = s.add({ text: 'Pinned fact ' + 'x'.repeat(FACT_PROMPT_CAP + 30), always: true });
+  const clean = s.add({ text: 'A clean pinned preference', always: true });
+  const counterpart = s.add({ text: 'An unpinned conflicting preference' });
+  s.flagConflict(long.id, counterpart.id);
+  let block = s.promptBlock();
+  const longLine = block.split('\n').find(line => line.includes('Pinned fact'));
+  assert.ok(longLine.includes('x'.repeat(FACT_PROMPT_CAP - 'Pinned fact '.length)), 'fact text keeps its existing cap');
+  assert.match(longLine, /conflicts with another saved fact; ask the user which is current/);
+  const cleanLine = block.split('\n').find(line => line.includes('A clean pinned preference'));
+  assert.ok(cleanLine);
+  assert.doesNotMatch(cleanLine, /conflicts with another saved fact/);
+  s.clearConflict(long.id, counterpart.id);
+  assert.doesNotMatch(s.promptBlock(), /conflicts with another saved fact/);
+  s.flagConflict(long.id, counterpart.id);
+  s.update(long.id, { always: false });
+  assert.doesNotMatch(s.promptBlock(), /Pinned fact/);
 });
 
 test('tool list/update/forget roundtrip and prompt refresh do not call a model', async () => {
@@ -92,11 +112,22 @@ test('a wording mismatch returns bounded candidates for the model instead of pre
   assert.notEqual(result.results[0].id, second.results[0].id);
 });
 
+test('filler words in a question cannot hide a relevant personal fact behind an unrelated summary', async t => {
+  const ctx = tempProfile(t);
+  const fact = new ProfileStore(ctx.profileFile).load().add({ text: 'Krish loves pizza' });
+  fs.writeFileSync(ctx.memoryIndexFile, JSON.stringify({ entries: [{ id: 'old-summary',
+    summary: "User shared a dog's name and project decisions." }] }));
+  const result = JSON.parse(await recall.run({ query: "I'm hungry and want something I'd enjoy." }, ctx));
+  assert.equal(result.mode, 'browse', 'the remaining meaningful words have no literal match');
+  assert.ok(result.results.some(row => row.id === fact.id), 'fallback includes relevant personal candidates');
+});
+
 test('fresh-session memory availability metadata does not expose unpinned facts in the prompt', () => {
   const s = new ProfileStore(PROFILE_FILE).load();
   s.add({ text: 'Unique unpinned preference for the metadata regression' });
   const agent = new Agent({ client: {}, config: { tools: true } });
   assert.match(agent.messages[0].content, /Personal memory store: \d+ saved fact/);
+  assert.match(agent.messages[0].content, /Use a clearly relevant saved preference/);
   assert.doesNotMatch(agent.messages[0].content, /Unique unpinned preference/);
 });
 
@@ -168,6 +199,30 @@ test('a fact not recalled for a long time is hidden by default and returned on r
   assert.ok(shown.results.some(row => row.text === 'Uses an ancient laptop'), 'an explicit ask still finds it');
 });
 
+test('pins bypass the forget window and the forget clock follows last use', async t => {
+  const ctx = tempProfile(t);
+  const s = new ProfileStore(ctx.profileFile).load();
+  const old = new Date(Date.now() - 400 * 86400000).toISOString();
+  const recent = new Date(Date.now() - 7 * 86400000).toISOString();
+  const pinned = s.add({ text: 'Pinned ancient telescope preference', always: true });
+  const unpinned = s.add({ text: 'Unpinned ancient telescope preference' });
+  const recalled = s.add({ text: 'Recently used telescope preference' });
+  s.mutate(() => {
+    s.facts.find(f => f.id === pinned.id).updatedAt = old;
+    s.facts.find(f => f.id === unpinned.id).updatedAt = old;
+    const row = s.facts.find(f => f.id === recalled.id);
+    row.updatedAt = old;
+    row.lastRecalledAt = recent;
+  });
+  ctx.config = { memoryStaleDays: 90, memoryForgetDays: 30 };
+  const result = JSON.parse(await recall.run({ query: 'telescope preference', project: 'personal' }, ctx));
+  assert.ok(result.results.some(row => row.id === pinned.id), 'an old pin survives even when never recalled');
+  assert.ok(result.results.some(row => row.id === recalled.id), 'a recent use keeps an old edit inside the forget window');
+  assert.ok(!result.results.some(row => row.id === unpinned.id), 'an old unpinned fact still ages out');
+  const recalledRow = result.results.find(row => row.id === recalled.id);
+  assert.equal(recalledRow.at, recent, 'the row uses lastRecalledAt before updatedAt');
+});
+
 test('recall records that a fact was used, in one batched write', async t => {
   const ctx = tempProfile(t);
   const s = new ProfileStore(ctx.profileFile).load();
@@ -176,6 +231,70 @@ test('recall records that a fact was used, in one batched write', async t => {
   const after = new ProfileStore(ctx.profileFile).load().facts.find(f => f.id === fact.id);
   assert.equal(after.recallCount, 1);
   assert.ok(after.lastRecalledAt, 'the ageing clock is refreshed');
+  assert.equal(after.readOnlyRecallCount, 0, 'normal recall does not increment the read-only counter');
+});
+
+test('read-only recall records separate usage without modifying the profile or ageing fields', async t => {
+  const ctx = tempProfile(t);
+  const fact = new ProfileStore(ctx.profileFile).load().add({ text: 'Read-only telescope preference' });
+  const profileBefore = fs.readFileSync(ctx.profileFile);
+  const result = JSON.parse(await recall.run({ query: 'telescope preference', project: 'personal' }, { ...ctx, readOnly: true }));
+  assert.equal(fs.readFileSync(ctx.profileFile).toString(), profileBefore.toString(), 'read-only usage does not rewrite the profile');
+  const row = result.results.find(item => item.id === fact.id);
+  assert.equal(row.readOnlyRecallCount, 1);
+  assert.ok(row.lastReadOnlyRecalledAt);
+  assert.equal(row.lastRecalledAt, null);
+  const saved = new ProfileStore(ctx.profileFile).load().facts.find(item => item.id === fact.id);
+  assert.equal(saved.recallCount, 0);
+  assert.equal(saved.lastRecalledAt, null);
+  const listed = JSON.parse(await remember.run({ action: 'list' }, ctx)).facts.find(item => item.id === fact.id);
+  assert.equal(listed.readOnlyRecallCount, 1, 'remember list shows read-only usage too');
+  const context = await personalMemoryContext('telescope preference', { memoryRecallChars: 1600 }, { ...ctx, readOnly: true });
+  const sent = JSON.parse(context.result).results.find(item => item.id === fact.id);
+  assert.ok(sent.effectiveConfidence <= sent.confidence, 'automatic context carries both confidence values');
+  assert.ok(sent.readOnlyRecallCount >= 2, 'automatic context carries read-only use');
+  const usageFile = `${ctx.profileFile}.usage.json`;
+  assert.ok(JSON.parse(fs.readFileSync(usageFile, 'utf8')).records[fact.id]);
+  await remember.run({ action: 'forget', id: fact.id }, ctx);
+  assert.equal(JSON.parse(fs.readFileSync(usageFile, 'utf8')).records[fact.id], undefined,
+    'forgetting a fact removes its sidecar usage record');
+});
+
+test('a damaged usage sidecar does not hide facts or overwrite the damaged sidecar', async t => {
+  const ctx = tempProfile(t);
+  const fact = new ProfileStore(ctx.profileFile).load().add({ text: 'Still readable preference' });
+  const usageFile = `${ctx.profileFile}.usage.json`;
+  const damaged = '{not valid json';
+  fs.writeFileSync(usageFile, damaged);
+  const result = JSON.parse(await recall.run({ query: 'readable preference', project: 'personal' }, { ...ctx, readOnly: true }));
+  assert.ok(result.results.some(row => row.id === fact.id), 'the profile remains the source of truth');
+  assert.equal(result.results.find(row => row.id === fact.id).readOnlyRecallCount, 0);
+  assert.equal(fs.readFileSync(usageFile, 'utf8'), damaged, 'the damaged sidecar is left intact for recovery');
+});
+
+test('recent use preserves an old fact, while old and never-recalled facts use the edit-time fallback', async t => {
+  const ctx = tempProfile(t);
+  const s = new ProfileStore(ctx.profileFile).load();
+  const old = new Date(Date.now() - 400 * 86400000).toISOString();
+  const silentAt = new Date(Date.now() - 120 * 86400000).toISOString();
+  const usedAt = new Date(Date.now() - 60 * 86400000).toISOString();
+  const used = s.add({ text: 'Frequently used blue telescope setup', confidence: 0.9 });
+  const silent = s.add({ text: 'Never recalled blue telescope setup', confidence: 0.9 });
+  s.mutate(() => {
+    const usedFact = s.facts.find(f => f.id === used.id);
+    usedFact.updatedAt = old;
+    usedFact.lastRecalledAt = usedAt;
+    const silentFact = s.facts.find(f => f.id === silent.id);
+    silentFact.updatedAt = silentAt;
+  });
+  ctx.config = { memoryStaleDays: 30, memoryForgetDays: 365 };
+  const result = JSON.parse(await recall.run({ query: 'blue telescope setup', project: 'personal', includeStale: true }, ctx));
+  assert.deepEqual(result.results.map(row => row.id), [used.id, silent.id], 'equal lexical matches rank by effective confidence then last use');
+  assert.equal(result.results[0].at, usedAt);
+  assert.equal(result.results[0].confidence, 0.9, 'the stored confidence stays visible unchanged');
+  assert.ok(result.results[0].effectiveConfidence > result.results[1].effectiveConfidence);
+  assert.equal(new ProfileStore(ctx.profileFile).load().facts.find(f => f.id === used.id).confidence, 0.9,
+    'recall never writes the discounted value back to storage');
 });
 
 test('automatic context can surface project memory, not only personal facts', async t => {

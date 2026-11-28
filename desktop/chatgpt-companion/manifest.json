@@ -7,17 +7,45 @@
     "tabs",
     "scripting",
     "storage",
-    "alarms"
+    "alarms",
+    "debugger"
   ],
   "optional_permissions": [
     "cookies"
   ],
   "host_permissions": [
     "https://chatgpt.com/*",
-    "http://127.0.0.1/*"
+    "http://127.0.0.1/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "browser-helper/content.js"
+      ],
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "browser-helper/content.mjs",
+        "browser-helper/context-extraction.mjs",
+        "browser-helper/protocol.mjs"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
   ],
   "background": {
-    "service_worker": "background.mjs",
+    "service_worker": "extension-background.mjs",
     "type": "module"
   },
   "action": {

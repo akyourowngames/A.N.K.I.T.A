@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { run } from '../../tools/process/run-command.mjs';
+
+const context = (cwd) => ({ ...(cwd ? { cwd } : {}), state: {}, signal: new AbortController().signal });
+const printFolder = process.platform === 'win32' ? '(Get-Location).Path' : 'pwd';
+
+test('a missing working folder fails clearly before any command runs', async () => {
+  const missing = path.join(os.tmpdir(), `ankita-missing-${process.pid}-${Date.now()}`);
+  const result = await run({ command: printFolder }, context(missing));
+  assert.match(result, /^Error: working folder ".+" does not exist or is not a folder/);
+  assert.doesNotMatch(result, /ENOENT/, 'the failure must name the folder instead of exposing a spawn error');
+});
+
+test('a command starts in the explicitly selected folder', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-command-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const result = await run({ command: printFolder, yield_ms: 10000 }, context(directory));
+  assert.match(result, /^exit code: 0/m);
+  assert.ok(result.toLowerCase().includes(fs.realpathSync(directory).toLowerCase()), 'the reported folder is the selected one');
+});

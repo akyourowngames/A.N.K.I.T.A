@@ -43,6 +43,11 @@ This is advisory author metadata, not a runtime sandbox or an access grant.
 Existing tool approvals still apply. Optional palette entries have `id`, `title`,
 `hint`, and `keywords`; they open this skill in the existing command palette.
 
+If a frontmatter field, name, or body breaks these limits, the skill is not
+loaded. Settings → Plugins → Skills now names the skill and the exact reason,
+and asking for that skill in chat returns the same message. Fix the `SKILL.md`
+or reinstall the skill; a malformed entry no longer disappears silently.
+
 ## 2. Pin the expected instructions
 
 <!-- example: fixtures/skill.json -->

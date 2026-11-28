@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { JobOutput, clamp, jobsOf, jobSnapshot, notifyJob, waitForExit } from '../shared/_jobs.mjs';
 import { audit } from '../shared/_audit.mjs';
 import { killTree } from '../shared/_job-tree.mjs';
@@ -38,6 +39,9 @@ export async function run(args, ctx = {}) {
   if ([...jobs.values()].filter(j => !j.done).length >= 32) return 'Error: 32 jobs are already running. Stop one first.';
   const id = String(ctx.state._jobSeq = (ctx.state._jobSeq || 0) + 1);
   const cwd = ctx.cwd || process.cwd();
+  let folder;
+  try { folder = fs.statSync(cwd, { throwIfNoEntry: false }); } catch { folder = null; }
+  if (!folder?.isDirectory()) return `Error: working folder "${cwd}" does not exist or is not a folder. Choose an existing project folder in the chat header, or run the command from a folder that exists.`;
   const env = { ...process.env, ...Object.fromEntries(Object.entries(args.env || {}).map(([k, v]) => [k, String(v)])) };
   let child;
   const windows = process.platform === 'win32';

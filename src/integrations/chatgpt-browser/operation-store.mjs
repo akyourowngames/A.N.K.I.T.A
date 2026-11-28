@@ -4,7 +4,7 @@ import { acceptedReceipt, completedReceipt } from './observations.mjs';
 import { DurableProfileState } from './durable-profile.mjs';
 import { BROWSER_BINDING_FIELDS as BINDING_FIELDS, sameBrowserBinding } from './protocol.mjs';
 import { validateBrowserUploads, uploadReceipt, attachmentMetadata } from './attachments.mjs';
-import { validateMentionNames, validateAppMentions, APP_MENTION_ERRORS } from './app-mentions.mjs';
+import { validateMentionNames, validateAppMentions, APP_MENTION_ERRORS, MAX_PERSISTED_MENTION_APPS } from './app-mentions.mjs';
 
 const STORE_VERSION = 1; // Durable schema version; unsupported state must never reset a spent Send.
 const STORE_FILE = 'operations.json'; // Profile-local file name; caller supplies the discovered directory.
@@ -21,11 +21,11 @@ function bindingValue(value) {
       typeof value.workspacePath !== 'string' || !value.workspacePath) throw new Error('Invalid operation binding');
   return { ...Object.fromEntries(BINDING_FIELDS.map(key => [key, value[key]])), ...(value.openingId ? { openingId: value.openingId } : {}) };
 }
-function immutable(value) {
+function immutable(value, { persisted = false } = {}) {
   if (!opaque(value?.id) || value.kind !== 'send' || typeof value.text !== 'string' || !value.text.trim() || value.text.length > MAX_OPERATION_TEXT_CHARS) throw new Error('Invalid browser operation');
   return { id: value.id, binding: bindingValue(value.binding), kind: value.kind, text: value.text,
     ...(value.attachments?.length ? { attachments: validateBrowserUploads(value.attachments) } : {}),
-    ...(value.appNames !== undefined ? { appNames: validateMentionNames(value.appNames) } : {}),
+    ...(value.appNames !== undefined ? { appNames: validateMentionNames(value.appNames, persisted ? { maxApps: MAX_PERSISTED_MENTION_APPS } : undefined) } : {}),
     ...(value.modelId !== undefined ? { modelId: value.modelId } : {}) };
 }
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -49,8 +49,8 @@ export class BrowserOperationStore {
         !Array.isArray(state.stoppedEpochs) || state.stoppedEpochs.length > MAX_STOPPED_EPOCHS || state.stoppedEpochs.some(key => typeof key !== 'string') ||
         new Set(state.operations.map(row => row.id)).size !== state.operations.length) throw new Error('Unsupported or corrupt operation state version');
     for (const row of state.operations) {
-      if (hash(immutable(row)) !== row.argumentsHash || !Object.values(OPERATION_OUTCOMES).includes(row.outcome)) throw new Error('Corrupt operation state');
-      if (row.appMentions !== undefined) validateAppMentions(row.appMentions, row.appNames);
+      if (hash(immutable(row, { persisted: true })) !== row.argumentsHash || !Object.values(OPERATION_OUTCOMES).includes(row.outcome)) throw new Error('Corrupt operation state');
+      if (row.appMentions !== undefined) validateAppMentions(row.appMentions, row.appNames, { maxApps: MAX_PERSISTED_MENTION_APPS });
     }
     if (!Array.isArray(state.stopRequests) || state.stopRequests.length > MAX_STOPPED_EPOCHS ||
         new Set(state.stopRequests.map(row => row.id)).size !== state.stopRequests.length || state.stopRequests.some(row =>
@@ -90,7 +90,7 @@ export class BrowserOperationStore {
     return this.#run(state => {
       const row = this.#owned(state, id, binding);
       if (row.outcome !== OPERATION_OUTCOMES.claimed || state.stoppedEpochs.includes(epochKey(binding))) return false;
-      if (row.appNames?.length) row.appMentions = validateAppMentions(witness?.appMentions, row.appNames);
+      if (row.appNames?.length) row.appMentions = validateAppMentions(witness?.appMentions, row.appNames, { maxApps: MAX_PERSISTED_MENTION_APPS });
       if (witness !== undefined) {
         if (!Array.isArray(witness.baselineUserIds) || witness.baselineUserIds.length > MAX_REQUEST_IDS || witness.baselineUserIds.some(id => !opaque(id))) throw new Error('Invalid native Send baseline');
         row.baselineUserIds = [...new Set(witness.baselineUserIds)];
@@ -158,6 +158,15 @@ export class BrowserOperationStore {
       if (row.outcome !== OPERATION_OUTCOMES.completed) throw new Error('Only a completed browser reply can be imported');
       row.consumed = true; return true;
     }, true);
+  }
+  /** Most recent app names from a Send whose native user row was accepted, newest first. */
+  historicalAppNames() {
+    return this.#run(state => {
+      const rows = state.operations.filter(row => row.receipt && Array.isArray(row.appNames) && row.appNames.length > 0 &&
+        [OPERATION_OUTCOMES.accepted, OPERATION_OUTCOMES.completed, OPERATION_OUTCOMES.stopped].includes(row.outcome));
+      rows.sort((left, right) => (right.acceptedAt ?? right.dispatchedAt ?? right.createdAt) - (left.acceptedAt ?? left.dispatchedAt ?? left.createdAt));
+      return rows.length ? [...rows[0].appNames] : [];
+    });
   }
   block(binding, reason) {
     return this.#run(state => {

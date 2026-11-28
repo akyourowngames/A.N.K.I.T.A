@@ -173,6 +173,29 @@ test('voice setup saves env overrides privately, including explicitly clearing k
   assert.throws(() => store.preview({ voiceOutputDevice: 'x'.repeat(201) }), /long/);
 });
 
+test('an OpenAI-compatible voice service saves privately and reaches the runtime config', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-brain-settings-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const store = new DesktopSettingsStore(path.join(directory, 'settings.json'));
+  assert.equal(store.publicView({}).voiceProvider, 'baseten', 'Baseten is the desktop default');
+  assert.equal(store.publicView({ voiceProvider: 'modal' }).voiceProvider, 'modal', 'an env-only choice is reported honestly');
+  store.update({ voiceProvider: 'custom', voiceApiBase: 'https://voice.example/v1/', voiceModel: 'voice-model', voiceApiKey: 'voice-secret' });
+  const view = store.publicView({});
+  assert.equal(view.voiceProvider, 'custom');
+  assert.equal(view.voiceApiBase, 'https://voice.example/v1', 'the trailing slash is normalized');
+  assert.equal(view.voiceModel, 'voice-model');
+  assert.equal(view.hasVoiceApiKey, true);
+  assert.ok(!JSON.stringify(view).includes('voice-secret'), 'the key never reaches the renderer');
+  const config = applyDesktopSettings({}, new DesktopSettingsStore(store.file).load().data);
+  assert.equal(config.voiceProvider, 'custom');
+  assert.equal(config.voiceApiBase, 'https://voice.example/v1');
+  assert.equal(config.voiceApiKey, 'voice-secret');
+  assert.equal(config.voiceModel, 'voice-model');
+  fs.writeFileSync(store.file, JSON.stringify({ version: 1, settings: { voiceProvider: 'future-service' } }));
+  assert.equal(new DesktopSettingsStore(store.file).load().publicView({}).voiceProvider, 'baseten', 'an unknown saved provider is dropped instead of locking Settings');
+  assert.throws(() => store.preview({ voiceApiBase: 'not a url' }), /provider URL/);
+});
+
 test('voice IPC rejects unknown fields and oversized owner IDs', async () => {
   const engine = { voice: () => ({ start: async value => value }) };
   await assert.rejects(actions.runVoiceAction({ engine, action: 'voiceStart', payload: { threadId: 'owner', apiKey: 'bad' } }), /payload/i);

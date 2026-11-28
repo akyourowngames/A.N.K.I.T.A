@@ -25,6 +25,23 @@
     <button id="sign-in-transfer" class="primary" type="button">Bring Chrome sign-in to ANKITA</button>
   </section>
   <p id="notice" class="notice" role="alert" hidden></p>
+  <details class="browser-control">
+    <summary>Browser control and page capture</summary>
+    <p class="browser-control-note">Chrome may show access to all websites and debugger permission. Page text is read for browser actions you start or after you explicitly drop a teammate onto a page; it is not sent as a background feed.</p>
+    <p id="browser-connection" class="browser-connection" role="status">Checking browser connection…</p>
+    <section id="browser-pairing">
+      <label for="browser-setup">One-time browser setup code</label>
+      <textarea id="browser-setup" aria-label="ANKITA browser pairing code" placeholder="Paste setup code" spellcheck="false"></textarea>
+      <button id="browser-pair" class="secondary" type="button">Pair browser</button>
+    </section>
+    <div id="browser-controls" hidden>
+      <button id="browser-resume" class="secondary" type="button">Reconnect</button>
+      <button id="browser-disconnect" class="secondary" type="button">Disconnect browser</button>
+      <button id="browser-unpair" class="text-button" type="button">Unpair browser</button>
+    </div>
+    <p id="browser-status" class="browser-status" role="status" aria-live="polite"></p>
+    <p class="browser-control-note">A page is attached only after you drop a teammate onto it. Deeper browser actions may show Chrome’s control notice.</p>
+  </details>
   <details class="advanced">
     <summary>Advanced setup</summary>
     <p>Only for an older ANKITA app that gives you a pairing link.</p>

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ToolHost } from '../../src/core/tool-host.mjs';
 import { TIER_DENY } from '../../src/integrations/mcp-tiers.mjs';
-import { COMPUTER_MCP_ID } from '../../src/integrations/computer-use.mjs';
+import { COMPUTER_DIRECT_CONFIG, COMPUTER_MCP_ID } from '../../src/integrations/computer-use.mjs';
 import { CHROME_MCP_ID } from '../../src/integrations/browser-plugins.mjs';
 import { MAX_MCP_IMAGES_PER_TOOL_RESULT } from '../../src/integrations/mcp-images.mjs';
 
@@ -114,7 +114,7 @@ test('a thrown native tool error is an MCP error result rather than a successful
   assert.match(text(result), /fixture transport disconnected/);
 });
 
-test('native Core, Desktop and Plugins expose current admitted capabilities without cross-surface leakage', async () => {
+test('native Core remains limited to its normal local catalog unless owned as the full connection', async () => {
   const tools = new Map([
     ['mcp__plugin__read', { name: 'read', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }],
     ['mcp__plugin__blocked', { name: 'blocked', inputSchema: { type: 'object' } }],
@@ -129,18 +129,59 @@ test('native Core, Desktop and Plugins expose current admitted capabilities with
   const names = surface => host.specs(surface).map(tool => tool.name);
   assert.ok(names('core').includes('read_file'));
   assert.equal(names('core').includes('browser'), false);
-  assert.deepEqual(names('plugins'), ['find_tools', 'mcp__plugin__read']);
-  assert.ok(names('desktop').includes('browser'));
-  assert.ok(names('desktop').includes(`mcp__${COMPUTER_MCP_ID}__get_window_state`));
-  assert.equal(names('desktop').includes('read_file'), false);
-  assert.equal(names('desktop').includes(`mcp__${CHROME_MCP_ID}__take_snapshot`), false);
-  assert.equal((await host.execute(call('write_file', { path: 'cross-surface.txt', content: 'never' }), { surface: 'plugins' })).isError, true);
+  assert.equal(names('core').includes('mcp__plugin__read'), false);
+  assert.equal(names('core').includes('mcp__' + COMPUTER_MCP_ID + '__get_window_state'), false);
+  assert.throws(() => names('plugins'), /Unknown native tool surface/);
+  assert.throws(() => names('desktop'), /Unknown native tool surface/);
+  await assert.rejects(host.execute(call('write_file', { path: 'cross-surface.txt', content: 'never' }), { surface: 'plugins' }), /Unknown native tool surface/);
   assert.equal(fs.existsSync(path.join(directory, 'cross-surface.txt')), false);
   tools.delete('mcp__plugin__read');
-  assert.deepEqual(names('plugins'), ['find_tools'], 'disconnected plugins leave only surface-scoped discovery');
+  assert.equal(names('core').includes('mcp__plugin__read'), false);
 });
 
-test('native discovery advertises only interfaces callable on its own surface and cannot load desktop tools through Core', async () => {
+test('an explicitly owned ChatGPT Core surface admits the full ANKITA tool catalog', async () => {
+  fs.writeFileSync(path.join(directory, 'plugin-read.txt'), 'bound plugin bytes');
+  const tools = new Map([
+    ['mcp__plugin__read', { name: 'read', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }],
+    ['mcp__plugin__blocked', { name: 'blocked', inputSchema: { type: 'object' } }],
+    [`mcp__${COMPUTER_MCP_ID}__get_window_state`, { name: 'get_window_state', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }],
+    [`mcp__${CHROME_MCP_ID}__take_snapshot`, { name: 'take_snapshot', inputSchema: { type: 'object' } }],
+  ]);
+  const mcp = { specs: () => [...tools].map(([name, tool]) => ({ function: { name, description: name, parameters: tool.inputSchema } })),
+    findTool: name => tools.has(name) ? { tool: tools.get(name), record: { tools: name.startsWith(`mcp__${CHROME_MCP_ID}__`)
+      ? [tools.get(name), { name: 'list_pages' }] : [tools.get(name)] } } : null,
+    tierFor: name => name.endsWith('__blocked') ? { tier: TIER_DENY } : null };
+  const host = new ToolHost({ context: { ...context, readOnly: false, autoApprove: true, coreAllTools: true,
+    runSubagent: async () => 'worker result', browserSubagents: true }, mcp });
+  const names = new Set(host.specs('core').map(tool => tool.name));
+  for (const name of ['find_tools', 'write_file', 'run_command', 'browser', 'phone', 'mcp_manage', 'composio', 'delegate_task',
+    'mcp__plugin__read', `mcp__${COMPUTER_MCP_ID}__get_window_state`]) assert.ok(names.has(name), `Plugins must expose ${name}`);
+  assert.equal(names.has('mcp__plugin__blocked'), false, 'denied native tools stay blocked');
+  assert.equal(names.has(`mcp__${CHROME_MCP_ID}__take_snapshot`), false, 'browser MCP calls stay on the managed browser route');
+  assert.equal(names.has('subagent_control'), false, 'the parent has no unsupported worker-control callback');
+
+  const result = await host.execute(call('read_file', { path: 'plugin-read.txt' }), { surface: 'core' });
+  assert.match(text(result), /bound plugin bytes/);
+  const outside = await host.execute(call('read_file', { path: '../outside.txt' }), { surface: 'core' });
+  assert.equal(outside.isError, true, 'full tool exposure still cannot escape the selected workspace');
+});
+
+test('the full Core surface routes computer tools through pointer preparation', async () => {
+  const name = `mcp__${COMPUTER_MCP_ID}__get_window_state`;
+  const tool = { name: 'get_window_state', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } };
+  let pointerPreparations = 0;
+  const mcp = { specs: () => [{ function: { name, description: 'Read the current window', parameters: tool.inputSchema } }],
+    findTool: candidate => candidate === name ? { tool, record: { tools: [tool] } } : null,
+    needsApproval: () => false,
+    callToolResult: async () => ({ content: [{ type: 'text', text: 'owned computer state' }], isError: false }) };
+  const host = new ToolHost({ context: { ...context, readOnly: false, coreAllTools: true,
+    config: { ...context.config, [COMPUTER_DIRECT_CONFIG]: true }, beforeComputerAction: async () => { pointerPreparations++; } }, mcp });
+  const result = await host.execute(call(name), { surface: 'core' });
+  assert.match(text(result), /owned computer state/);
+  assert.equal(pointerPreparations, 1);
+});
+
+test('native discovery keeps computer tools hidden until the full Core connection is owned', async () => {
   const nativeName = `mcp__${COMPUTER_MCP_ID}__get_window_state`;
   const tool = { name: 'get_window_state', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } };
   const state = {};
@@ -153,11 +194,12 @@ test('native discovery advertises only interfaces callable on its own surface an
   assert.equal(state.activatedTools?.has('mcp:' + COMPUTER_MCP_ID), false);
   const files = await host.execute(call('find_tools', { query: 'create_dir' }), { surface: 'core' });
   assert.match(text(files), /create_dir/);
-  const desktop = await host.execute(call('find_tools', { query: COMPUTER_MCP_ID, scope: 'general' }), { surface: 'desktop' });
-  assert.equal(desktop.isError, false); assert.ok(text(desktop).includes(nativeName));
+  const fullHost = new ToolHost({ context: { ...context, readOnly: false, state, coreAllTools: true }, mcp });
+  const fullCore = await fullHost.execute(call('find_tools', { query: COMPUTER_MCP_ID, scope: 'general' }), { surface: 'core' });
+  assert.equal(fullCore.isError, false); assert.ok(text(fullCore).includes(nativeName));
 });
 
-test('native Core neither advertises nor executes global connection management while keeping workspace tools', async () => {
+test('normal native Core omits global connection management while keeping workspace tools', async () => {
   const state = { activatedTools: new Set() };
   const host = new ToolHost({ context: { ...context, readOnly: false, state } });
   const published = host.specs('core').map(tool => tool.name);
@@ -173,7 +215,30 @@ test('native Core neither advertises nor executes global connection management w
   assert.ok(published.includes('run_command'));
 });
 
-test('native image limits apply per tool result, not across later screenshot checks', async () => {
+test('ChatGPT Browser exposes blocking delegation without advertising an unsupported background worker', () => {
+  const host = new ToolHost({ context: { ...context, readOnly: false, browserSubagents: true, runSubagent: async () => 'worker result' } });
+  const delegate = host.specs('core').find(tool => tool.name === 'delegate_task');
+  assert.ok(delegate);
+  assert.match(delegate.description, /asks to launch a sub-agent.*fresh ChatGPT chat/);
+  assert.equal(delegate.inputSchema.properties.background.const, false);
+  assert.match(delegate.inputSchema.properties.background.description, /unavailable/i);
+});
+
+test('Core does not expose ChatGPT delegation until its browser owner is ready', () => {
+  const host = new ToolHost({ context: { ...context, readOnly: false } });
+  assert.equal(host.specs('core').some(tool => tool.name === 'delegate_task'), false);
+});
+
+test('ChatGPT Browser routes an admitted delegation through the host-owned worker callback', async () => {
+  let tasks = 0;
+  const host = new ToolHost({ context: { ...context, readOnly: false, browserSubagents: true,
+    runSubagent: async args => { tasks++; return `Worker completed ${args.description}.`; } } });
+  const result = await host.execute(call('delegate_task', { subagent_type: 'explore', description: 'the isolated task', prompt: 'Inspect the current workspace.' }), { surface: 'core' });
+  assert.equal(text(result), 'Worker completed the isolated task.');
+  assert.equal(tasks, 1);
+});
+
+test('native image limits apply per tool result and malformed images are reported', async () => {
   const image = { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' };
   let returnedImages = [image];
   const mcp = { findTool: () => ({ tool: { annotations: { readOnlyHint: true } } }), needsApproval: () => false,

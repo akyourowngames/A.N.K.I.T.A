@@ -415,6 +415,7 @@ export async function main({ voiceIO = {} } = {}) {
       ["VOICE_PROVIDER", config.voiceProvider || "(same as chat)"],
       ["VOICE_MODEL", config.voiceModel || "(provider default)"],
       ["VOICE_API_BASE", config.voiceApiBase || "(provider default)"],
+      ["VOICE_API_KEY", config.voiceApiKey ? "(set)" : "(not set)"],
       ["SARVAM_API_KEY", config.sarvamApiKey ? "(set)" : "(not set)"],
       ["STT_PROVIDER", config.sttProvider],
       ["STT_MODEL", config.sttModel],

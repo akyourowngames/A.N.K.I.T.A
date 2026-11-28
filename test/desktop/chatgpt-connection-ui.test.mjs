@@ -16,12 +16,13 @@ test('connection settings keep setup cards compact and provide an actionable mis
       import React from 'react'; import {createRoot} from 'react-dom/client';
       import {ChatGptConnection} from '/src/components/ChatGptConnection.tsx';
       import '/src/styles.css'; import '/src/workbench.css';
-      const state = {status:'ready',mode:'chrome',nativeAppTagsReady:false,selectedModel:null,threadId:'fixture',nativeTools:['core','desktop','plugins'].map(id=>({id,status:'setup-required',configured:true,available:false,hasSavedKey:false}))};
+      const state = {status:'ready',mode:'chrome',nativeAppTagsReady:false,selectedModel:null,threadId:'fixture',tabs:[],observedNativeAppName:'ANKITA Proof',nativeTools:['core'].map(id=>({id,status:'setup-required',configured:true,available:false,hasSavedKey:false}))};
       window.fixtureState=state; let preferences={tunnels:{},savedKeys:[]};
       const listeners=new Set();window.showConnection=next=>{Object.assign(state,next);listeners.forEach(fn=>fn({type:'chatgpt-connection-changed',state:structuredClone(state)}));};
       window.calls=[]; window.ankita={onEvent:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},invoke:async(action,payload)=>{
         window.calls.push({action,payload});
         if(action==='chatgptConnectionStart'){state.mode=payload.mode;state.threadId=payload.threadId;return{state};}
+        if(action==='chatgptConnectionBind'){state.status='observing';state.tabs=state.tabs.map(tab=>({...tab,bound:tab.id===payload.tabId}));return state;}
         if(action==='chatgptNativeSaveApps') preferences={...preferences,...payload};
         return action==='chatgptNativePreferences'||action==='chatgptNativeSaveApps'?preferences:state;
       }};
@@ -42,11 +43,13 @@ test('connection settings keep setup cards compact and provide an actionable mis
   await choices.getByRole('button',{name:/My Chrome/}).click();
   await page.getByRole('button',{name:'Use my Chrome',exact:true}).click();
   assert.equal(await page.getByLabel('Teammate', { exact: true }).isEnabled(), true);
-  await page.getByRole('button', { name: 'Open updated companion folder', exact: true }).click();
+  assert.match(await page.getByRole('status').filter({hasText:/ChatGPT calls this app/}).textContent(), /ANKITA Proof.*ANKITA Core/i);
+  await page.evaluate(() => window.showConnection({observedNativeAppName:null}));
+  await page.getByRole('button', { name: 'Open companion folder', exact: true }).click();
   assert.ok(await page.evaluate(() => window.calls.some(call => call.action === 'chatgptCompanionFolder')));
   await page.getByText('Let ChatGPT use ANKITA’s tools', { exact: true }).click();
   await page.locator('.chatgpt-native-card').first().waitFor();
-  assert.equal(await page.locator('details.chatgpt-native-card:not([open])').count(), 3, 'all three tool groups start as compact rows');
+  assert.equal(await page.locator('details.chatgpt-native-card:not([open])').count(), 1, 'the single all-tools connection starts as a compact row');
   await page.getByRole('button', { name: 'Check connection files', exact: true }).click();
   assert.ok(await page.evaluate(() => window.calls.filter(call => call.action === 'chatgptConnectionOverview').length > 1));
   assert.equal(await page.locator('.settings-scroll').evaluate(element => getComputedStyle(element).scrollbarWidth), 'none');
@@ -58,7 +61,7 @@ test('connection settings keep setup cards compact and provide an actionable mis
   await page.getByLabel('Include connected apps automatically', { exact: true }).uncheck();
   await page.getByRole('button', { name: 'Save app names', exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.calls.findLast(call => call.action === 'chatgptNativeSaveApps').payload), {
-    appNames: { core: 'ANKITA Proof', desktop: 'ANKITA Desktop', plugins: 'ANKITA Plugins' }, autoMention: false,
+    appNames: { core: 'ANKITA Proof' }, autoMention: false,
   });
   await page.evaluate(() => { for (const row of window.fixtureState.nativeTools) row.available = true; });
   await page.getByRole('button', { name: 'Check connection files', exact: true }).click();
@@ -71,4 +74,34 @@ test('connection settings keep setup cards compact and provide an actionable mis
   assert.ok(await page.evaluate(()=>window.calls.some(call=>call.action==='chatgptResumeReply'&&call.payload.threadId==='fixture'&&call.payload.operationId==='saved-first-reply')),'Settings reads the original reply for its owning teammate');
   await page.evaluate(()=>window.showConnection({replying:true}));
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Read reply')?.disabled);
+  await page.evaluate(() => window.showConnection({status:'select-tab',mode:'chrome',threadId:'selected-teammate',replying:false,recoverable:[],remoteStop:null,tabs:[
+    {id:41,title:'Current ChatGPT chat',homeTab:false,bound:true,conversationId:'11111111-1111-4111-8111-111111111111'},
+    {id:42,title:'Another saved chat',homeTab:false,bound:false,conversationId:'22222222-2222-4222-8222-222222222222'},
+  ]}));
+  const chatPicker = page.getByLabel('ChatGPT chat', { exact: true });
+  assert.equal(await chatPicker.isVisible(), true, 'the chat picker stays in ANKITA settings while a chat needs selecting');
+  await chatPicker.selectOption('tab:42');
+  await page.getByRole('button', { name: 'Use this chat', exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.calls.findLast(call => call.action === 'chatgptConnectionBind')?.payload), {tabId:42});
+  assert.match(await page.getByRole('status').first().textContent(), /Reading your chat/i);
+  await page.evaluate(() => window.showConnection({status:'ready',mode:'chrome',nativeAppTagsReady:false}));
+  await page.getByText('Let ChatGPT use ANKITA’s tools', { exact: true }).click();
+  await page.locator('.chatgpt-native-card > summary').first().click();
+  await page.getByLabel('ChatGPT app name', { exact: true }).fill('ANKITA Core');
+  await page.getByLabel('Include connected apps automatically', { exact: true }).check();
+  await page.evaluate(() => window.showConnection({status:'page-unavailable',mode:'chrome',nativeAppTagsReady:false,observedNativeAppName:'ANKITA Proof'}));
+  assert.match(await page.getByRole('status').filter({hasText:/ChatGPT calls this app/}).textContent(), /ANKITA Proof.*ANKITA Core/i,
+    'the installed-name choice remains visible while the ChatGPT connection is unavailable');
+  await page.getByRole('button', { name: 'Use this app name', exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.calls.findLast(call => call.action === 'chatgptNativeSaveApps').payload), {
+    appNames: { core: 'ANKITA Proof' }, autoMention: true,
+  }, 'the detected installed name is adopted without renaming it in ChatGPT');
+
+  const listedChat = '33333333-3333-4333-8333-333333333333';
+  await page.evaluate(chatId => window.showConnection({ status: 'select-tab', mode: 'chrome', tabs: [], conversationId: null, replying: false, recoverable: [],
+    chats: [{ id: chatId, title: 'Greeting ankita proof' }] }), listedChat);
+  await page.getByLabel('ChatGPT chat', { exact: true }).selectOption(`chat:${listedChat}`);
+  await page.getByRole('button', { name: 'Use this chat', exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.calls.findLast(call => call.action === 'chatgptOpenChat')?.payload), { conversationId: listedChat },
+    'a chat from the full sidebar list opens by conversation ID, not just an already-open tab');
 });

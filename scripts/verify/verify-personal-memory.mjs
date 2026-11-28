@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
+const MEMORY_LOOKUP_TOOLS = new Set(['remember', 'recall']);
+const LIVE_MEMORY_CONTEXT_BUDGET_BYTES = 1600; // Explicitly enable bounded automatic recall for this isolated smoke run.
+
 if (!process.argv.includes('--live')) throw new Error('Pass --live to make model calls using your configured provider.');
 const originalHome = process.env.CONFIG_DIR || path.join(os.homedir(), '.copilot-chat-cli');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-memory-live-'));
@@ -27,7 +30,7 @@ try {
   const { MemoryConsolidator } = await import('../../src/memory/consolidate.mjs');
   const { extractMemory } = await import('../../src/memory/memory-extract.mjs');
   const { run: recall } = await import('../../tools/personal/recall.mjs');
-  const config = { ...loadConfig(), tools: true, autoApprove: false, memoryTimeout: 60, timeZone: 'UTC' };
+  const config = { ...loadConfig(), tools: true, autoApprove: false, memoryTimeout: 60, memoryRecallChars: LIVE_MEMORY_CONTEXT_BUDGET_BYTES, timeZone: 'UTC' };
   const client = config.apiBase ? new CompatibleClient(config) : new CopilotClient(process.env.GITHUB_TOKEN || auth.github_token);
   await client.ensureToken();
   const picked = pickModel(await client.models(), config.model, true);
@@ -50,7 +53,7 @@ try {
   assert.ok(pins.some(f => second.messages[0].content.includes(f.text)), 'fresh session must receive pinned facts');
   const listCalls = [];
   const listed = await second.send('What preferences do you have saved about me? Use remember to list them.', { onToolCall: c => listCalls.push(c.function.name) });
-  assert.ok(listCalls.includes('remember'), `Expected a memory lookup. Calls: ${listCalls.join(', ')}. Reply: ${listed}`);
+  assert.ok(listCalls.some(name => MEMORY_LOOKUP_TOOLS.has(name)), `Expected a memory lookup. Calls: ${listCalls.join(', ')}. Reply: ${listed}`);
   const projects = new ProjectStore(PROJECTS_FILE).load();
   const project = projects.add({ name: 'Sample Observatory' });
   recordTurn({ text: "My dog's name is Pixel. For Sample Observatory we decided to use SQLite because it works offline. We still need to add daily backups.", reply: 'Understood.', projectId: project.id, at: new Date(Date.now() - 86400000).toISOString() }, { timeZone: 'UTC' });
@@ -75,12 +78,21 @@ try {
     assert.ok(new ProfileStore(PROFILE_FILE).load().facts.some(f => scenario.term.test(f.text)), 'save acknowledgement must correspond to durable storage');
     const fresh = createAgent();
     const used = [];
+    const stream = fresh.streamTurn.bind(fresh);
+    let capturedMemory = false;
+    fresh.streamTurn = async options => {
+      if (!capturedMemory) { fresh.firstRequestMemoryContext = fresh.memoryContext; capturedMemory = true; }
+      return stream(options);
+    };
     const reply = await fresh.send(scenario.request, { onToolCall: c => used.push(c.function.name) });
-    assert.ok(used.some(n => ['recall', 'remember'].includes(n)), `Personalized advice must consult memory. Calls: ${used}. Reply: ${reply}`);
+    assert.ok(used.some(name => MEMORY_LOOKUP_TOOLS.has(name)), `Personalized advice must consult memory. Calls: ${used}. Reply: ${reply}`);
+    const injected = JSON.parse(fresh.firstRequestMemoryContext?.result || '{"results":[]}');
+    assert.ok(injected.results.some(row => scenario.term.test(row.text)),
+      `The live request must receive the saved preference in its first memory context. Request: ${scenario.request}; saved=${JSON.stringify(new ProfileStore(PROFILE_FILE).load().facts.map(fact => fact.text))}; context=${JSON.stringify(fresh.firstRequestMemoryContext?.result || null)}`);
     assert.ok(scenario.term.test(reply), `Advice should reflect the saved preference. Reply: ${reply}`);
     assert.ok(!used.includes('find_tools'), 'personal memory should not require discovery round trips');
     assert.equal(fresh.modelRequests, 1, 'local recall should avoid an additional model round trip');
-    personalized.push({ request: scenario.request, toolCalls: used, modelRequests: fresh.modelRequests, result: 'passed' });
+    personalized.push({ request: scenario.request, toolCalls: used, modelRequests: fresh.modelRequests, memoryContextContainsSavedFact: true });
   }
   console.log(JSON.stringify({ model: config.model, explicitMemory: 'passed', freshSessionPins: 'passed', modelConsolidation: 'passed', projectDecisionAndTodo: 'passed', recall: 'passed', replay: 'passed', personalized, toolCalls: calls }, null, 2));
 } finally {

@@ -8,14 +8,25 @@ import { SIGN_IN_ERRORS } from '../../desktop/chatgpt-companion/sign-in.mjs';
 import { JSON_CONTENT_TYPE, HTTP_STATUS, LOCAL_HTTP_PROTOCOL, BEARER_PREFIX, BROWSER_BINDING_FIELDS, BROWSER_BLOCK_REASONS, BROWSER_TRANSPORT_NOTICE } from '../../src/integrations/chatgpt-browser/protocol.mjs';
 import { COMPANION_VERSION, BRIDGE_HOST, BRIDGE_PORT, BRIDGE_MAX_BODY_BYTES, BRIDGE_SECRET_NAME, OBSERVATION_MAX_AGE_MS,
   MAX_TABS, MAX_MODELS, MAX_REQUEST_IDS, MAX_ID_CHARS, ROUTES, EXTENSION_ID_PATTERN, PAGE_UNAVAILABLE_STATUS, BRIDGE_READY_STATUS, BRIDGE_OBSERVING_STATUS,
-  MODEL_MODES, OBSERVATION_REASONS, BRIDGE_DISCOVERY_PORTS, BRIDGE_APP_ID, CHATGPT_ORIGIN, conversationFromUrl, openingFromUrl, CONVERSATION_PATTERN } from './config.mjs';
+  MODEL_MODES, OBSERVATION_REASONS, BRIDGE_DISCOVERY_PORTS, BRIDGE_APP_ID, CHATGPT_ORIGIN, OPENING_FRAGMENT_KEY, WORKER_TARGET_FIELD, CHAT_LIST_NONCE_FIELD, OPEN_CHAT_URL_FIELD, MAX_CHAT_LIST, conversationFromUrl, openingFromUrl, CONVERSATION_PATTERN } from './config.mjs';
 
 const POST = 'POST'; const GET = 'GET'; const EXTENSION_ORIGIN_PREFIX = 'chrome-extension://';
 const AUTH_PREFIX = BEARER_PREFIX; const NO_CACHE = 'no-store';
 const OWNER_BINDING_UNAVAILABLE_MESSAGE = 'Request owner browser binding is unavailable'; // Shared refusal for absent/blocked page authority; a transient freshness gap waits instead.
+const WORKER_OPENING_UNAVAILABLE_MESSAGE = 'Worker chat opening is unavailable';
+const CHAT_SELECTION_REQUIRED_MESSAGE = 'Choose an existing ChatGPT chat in Settings before connecting';
+const WORKER_TAB_OWNERSHIP_MESSAGE = 'Worker chat does not own this teammate and workspace';
+const WORKER_BINDING_LOST_MESSAGE = 'Worker chat no longer owns the selected browser binding';
+const PARENT_REQUEST_OWNERSHIP_LOST_MESSAGE = 'Parent chat request ownership was lost';
+const buildWorkerTargetUrl = openingId => {
+  const target = new URL(CHATGPT_ORIGIN);
+  target.hash = new URLSearchParams({ [OPENING_FRAGMENT_KEY]: openingId }).toString();
+  return target.href;
+};
 const statusError = (message, status = HTTP_STATUS.badRequest) => Object.assign(new Error(message), { status });
 const opaque = value => typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_CHARS;
 const chatGptTab = url => { try { return new URL(url).origin === CHATGPT_ORIGIN; } catch { return false; } }; // Handoff inventory accepts a regular new-chat tab, without treating it as a model binding.
+const chatGptHome = url => { try { const page = new URL(url); return page.origin === CHATGPT_ORIGIN && page.pathname === '/'; } catch { return false; } }; // A plain home tab is eligible for a host-assigned opening identity.
 const equals = (a, b) => { const aa = Buffer.from(a); const bb = Buffer.from(b); return aa.length === bb.length && timingSafeEqual(aa, bb); };
 const reply = (res, status, value) => { res.writeHead(status, { 'Content-Type': JSON_CONTENT_TYPE, 'Cache-Control': NO_CACHE }); res.end(JSON.stringify(value)); };
 async function body(req) {
@@ -26,18 +37,23 @@ async function body(req) {
 }
 
 /** External browser transport only. Host context/secret admission never comes from page messages. */
-export async function createCompanionBridge({ config, secrets, store, onObservation, delivery, managedBrowserId, getAppIdentities = () => [], getSignInOffer, acceptSignIn } = {}) {
+export async function createCompanionBridge({ config, secrets, store, onObservation, onChange, delivery, managedBrowserId, getAppIdentities = () => [], getSignInOffer, acceptSignIn } = {}) {
   if (!config?.workspacePath || !config?.threadId || !secrets?.withSecret) throw new TypeError('Bridge requires explicit workspace, thread and protected secret provider');
   const modelMode = config.modelMode ?? MODEL_MODES.explicit;
   const workspacePath = fs.realpathSync(config.workspacePath);
   if (!fs.statSync(workspacePath).isDirectory()) throw new Error('Proof workspace is not a directory');
-  const owners = new RequestOwners(); const validateHost = localhostHostValidation();
+  const ownerSets = new Map(); let owners = new RequestOwners(); const workerOpenings = new Set(); let activeWorker = null, workerTarget = null;
+  const clearOwnerSets = () => { for (const value of ownerSets.values()) value.clear(); ownerSets.clear(); };
+  const validateHost = localhostHostValidation();
   const restored = await store?.load?.();
   const hostId = opaque(config.hostId) ? config.hostId : opaque(restored?.hostId) ? restored.hostId : randomUUID(); // Stable app-profile identity accompanies discovery; ports are not identities.
   if (managedBrowserId !== undefined && !opaque(managedBrowserId)) throw new TypeError('Invalid owned browser identity');
   let pairing = managedBrowserId ? { browserId: managedBrowserId, transport: 'owned' } : restored?.pairing ?? null, tabs = [], binding = restored?.binding ? Object.freeze({ ...restored.binding }) : null, nonce = null, observation = null, observedAt = null;
+  let lastActiveTabId = null, activeTabReported = false, reportedActiveTabId = null;
   let selectedTabUnavailable = false; // Current tab inventory can revoke page authority without discarding unsettled Send custody.
   let showRequested = false; // One explicit host Show click; never an automatic focus change during background polling.
+  let chatList = [], chatListNonce = null, chatListAt = 0; // Visible sidebar chats reported by the extension, never a private history fetch.
+  let openChatRequest = null; // One exact existing conversation the owner chose; cleared once it becomes the binding.
   let disconnected = restored?.desired === false;
   let port = BRIDGE_PORT;
   if (restored?.address) {
@@ -49,7 +65,7 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
   if (binding) {
     if (!pairing || binding.browserId !== pairing.browserId || binding.threadId !== config.threadId || binding.workspacePath !== workspacePath ||
         !Number.isSafeInteger(binding.tabId) || BROWSER_BINDING_FIELDS.filter(key => key !== 'tabId' && key !== 'workspacePath').some(key => !opaque(binding[key]) && !(key === 'conversationId' && binding.conversationId === null && opaque(binding.openingId)))) throw new Error('Invalid restored browser binding');
-    owners.bind(binding); await delivery?.recover(binding);
+    owners.bind(binding); ownerSets.set(binding.epoch, owners); await delivery?.recover(binding);
   }
   const persist = () => store?.save?.({ desired: !disconnected, pairing, binding, address: bridge.address, hostId });
   let bindingAdmissions = Promise.resolve();
@@ -61,7 +77,7 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
   const replaceBinding = async input => {
     binding = Object.freeze({ leaseId: randomUUID(), epoch: randomUUID(), browserId: pairing.browserId, tabId: input.tabId,
       conversationId: input.conversationId, ...(input.openingId ? { openingId: input.openingId } : {}), threadId: config.threadId, workspacePath });
-    observation = null; observedAt = null; nonce = null; owners.bind(binding);
+    observation = null; observedAt = null; nonce = null; clearOwnerSets(); owners = new RequestOwners(); owners.bind(binding); ownerSets.set(binding.epoch, owners);
     selectedTabUnavailable = false;
     await persist(); return { ...binding };
   };
@@ -78,7 +94,16 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
     if (!operation?.dispatchedAt || !sameBinding(operation.binding, binding) || typeof receipt?.conversationId !== 'string' || !CONVERSATION_PATTERN.test('/c/' + receipt.conversationId) ||
         !opaque(receipt.userMessageId) || !opaque(receipt.turnId) || operation.baselineUserIds?.includes(receipt.userMessageId)) return false;
     binding = Object.freeze({ ...binding, conversationId: receipt.conversationId });
-    owners.bind(binding); await persist(); return true;
+    owners.bind(binding); if (!activeWorker) await persist(); return true;
+  });
+  const adoptOpeningConversation = (owner, conversationId) => admitBinding(async () => {
+    if (disconnected || closing || !sameBinding(owner, binding) || !binding.openingId) return false;
+    if (binding.conversationId !== null) return binding.conversationId === conversationId;
+    if (!opaque(conversationId) || !CONVERSATION_PATTERN.test('/c/' + conversationId)) return false;
+    const pending = await delivery?.readback(binding);
+    if (!pending?.dispatchedAt) return false; // Only an owned, already-clicked Send may advance a blank opening.
+    binding = Object.freeze({ ...binding, conversationId });
+    owners.bind(binding); if (!activeWorker) await persist(); return true;
   });
   const active = new Set(); let closing = false, server;
   const view = () => {
@@ -91,11 +116,32 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
       binding: binding && { ...binding }, accountReady: Boolean(accountReady), selectedModel: fresh ? observation?.selectedModel ?? null : null,
       models: fresh ? observation?.models ?? [] : [], nativeAppTagsReady: fresh && observation?.nativeAppTagsReady === true,
       modelMode, blockedReason: fresh ? observation?.blockedReason ?? null : null, observationReason: fresh ? observation?.observationReason ?? null : null, observedAt,
+      chats: chatList.map(chat => ({ ...chat })), chatListAt: chatListAt || null,
       ...(getSignInOffer ? { signInOffer: disconnected || closing ? null : getSignInOffer() } : {}) };
   };
   const bridge = {
     address: null, view,
     requestShow() { if (!disconnected && !closing) showRequested = true; },
+    requestChatList() {
+      if (disconnected || closing || !pairing) return false;
+      chatListNonce = randomUUID(); onChange?.(); return true;
+    },
+    requestOpenChat(conversationId) {
+      if (disconnected || closing || !pairing || !opaque(conversationId) || !CONVERSATION_PATTERN.test('/c/' + conversationId)) return false;
+      openChatRequest = { conversationId, at: Date.now() }; onChange?.(); return true;
+    },
+    async reportChats(input) {
+      return admitBinding(async () => {
+        if (!pairing || input?.browserId !== pairing.browserId || disconnected || input?.nonce !== chatListNonce) return false;
+        if (!Array.isArray(input.chats) || input.chats.length > MAX_CHAT_LIST) return false;
+        const rows = input.chats.map(chat => ({
+          id: chat?.id,
+          title: typeof chat?.title === 'string' ? chat.title.replace(/\s+/g, ' ').trim().slice(0, MAX_ID_CHARS) : '',
+        })).filter(chat => opaque(chat.id) && chat.title && CONVERSATION_PATTERN.test('/c/' + chat.id) && chat.title.length <= MAX_ID_CHARS);
+        chatList = rows.filter((chat, index) => rows.findIndex(item => item.id === chat.id) === index);
+        chatListNonce = null; chatListAt = Date.now(); onChange?.(); return true;
+      });
+    },
     async pair(input) {
       if (managedBrowserId) throw statusError('Owned browser uses internal admission', HTTP_STATUS.forbidden);
       if (disconnected || closing) throw statusError('Explicitly disconnected; host must authorize a new connection', HTTP_STATUS.conflict);
@@ -104,37 +150,132 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
       if (pairing && (pairing.extensionId !== input.extensionId || pairing.browserId !== input.browserId)) throw statusError('Another companion already owns this bridge', HTTP_STATUS.conflict);
       pairing = { extensionId: input.extensionId, browserId: input.browserId };
       await persist();
+      onChange?.();
       return { version: COMPANION_VERSION, status: view().status };
     },
     async reportTabs(input) {
       return admitBinding(async () => {
       if (!pairing || input.browserId !== pairing.browserId || disconnected) throw statusError('Wrong paired browser', HTTP_STATUS.forbidden);
       if (!Array.isArray(input.tabs) || input.tabs.length > MAX_TABS) throw statusError('Invalid tab list');
-      tabs = input.tabs.map(tab => ({ id: tab.id, conversationId: conversationFromUrl(tab.url), openingId: openingFromUrl(tab.url), title: typeof tab.title === 'string' ? tab.title.slice(0, MAX_ID_CHARS) : '',
+      tabs = input.tabs.map(tab => ({ id: tab.id, conversationId: conversationFromUrl(tab.url), openingId: openingFromUrl(tab.url), homeTab: chatGptHome(tab.url), title: typeof tab.title === 'string' ? tab.title.slice(0, MAX_ID_CHARS) : '',
         ...(config.signInOnly ? { signInTab: chatGptTab(tab.url) } : {}) }))
-        .filter(tab => Number.isSafeInteger(tab.id) && (tab.signInTab || tab.conversationId || (tab.openingId && tab.openingId === config.openingId)));
-      if (binding && !tabs.some(tab => tab.id === binding.tabId && (tab.conversationId === binding.conversationId || (binding.conversationId === null && binding.openingId && (tab.openingId === binding.openingId || tab.conversationId))))) {
+        .filter(tab => Number.isSafeInteger(tab.id) && (tab.signInTab || tab.conversationId || (!config.signInOnly && tab.homeTab) || (tab.openingId && (tab.openingId === config.openingId || workerOpenings.has(tab.openingId)))));
+      reportedActiveTabId = Number.isSafeInteger(input.activeTabId) && tabs.some(tab => tab.id === input.activeTabId) ? input.activeTabId : null;
+      if (reportedActiveTabId !== null && !activeTabReported) {
+        lastActiveTabId = reportedActiveTabId; activeTabReported = true;
+      }
+      const activeChanged = reportedActiveTabId !== null && activeTabReported && reportedActiveTabId !== lastActiveTabId;
+      const currentTab = binding && tabs.find(tab => tab.id === binding.tabId);
+      const openingAdvanced = Boolean(binding?.conversationId === null && binding.openingId && currentTab?.conversationId);
+      const currentMatches = Boolean(currentTab && (currentTab.conversationId === binding.conversationId ||
+        (binding.conversationId === null && binding.openingId && (currentTab.openingId === binding.openingId || currentTab.homeTab))));
+      const activeTab = reportedActiveTabId === null ? null : tabs.find(tab => tab.id === reportedActiveTabId);
+      const followActive = Boolean(binding && !config.signInOnly && !activeWorker && activeTab &&
+        (openingAdvanced || !currentMatches || (activeChanged && activeTab.id !== binding.tabId)));
+      if (binding && followActive) {
+        const canReplace = !delivery || await delivery.canReplaceBinding(binding);
+        if (canReplace) {
+          if (!activeTab.conversationId && config.allowBlankOpening === false) {
+            selectedTabUnavailable = false; // A blank home is not an ANKITA chat; keep the last selected existing conversation.
+          } else {
+            const next = activeTab.conversationId ? { tabId: activeTab.id, conversationId: activeTab.conversationId } :
+              { tabId: activeTab.id, conversationId: null, openingId: activeTab.openingId ?? randomUUID() };
+            binding = await replaceBinding(next);
+            lastActiveTabId = reportedActiveTabId;
+          }
+        } else if (!openingAdvanced && !currentMatches) {
+          selectedTabUnavailable = true; nonce = null; observedAt = null;
+          owners.observe(binding, []); // Wake waiters to revoke freshness; retain exact ownership for return to this same page.
+          await delivery.block(binding, 'transport');
+        } else selectedTabUnavailable = false; // Keep the exact old receipt readable until the active chat can be safely changed.
+        await persist();
+      } else if (binding && !currentMatches) {
         if (delivery && !await delivery.canReplaceBinding(binding)) {
           selectedTabUnavailable = true; nonce = null; observedAt = null;
           owners.observe(binding, []); // Wake waiters to revoke freshness; retain exact ownership for return to this same page.
           await delivery.block(binding, 'transport');
-        } else { owners.clear(); binding = null; nonce = null; observation = null; observedAt = null; }
+        } else { clearOwnerSets(); activeWorker = null; workerTarget = null; workerOpenings.clear(); binding = null; nonce = null; observation = null; observedAt = null; }
         await persist();
-      } else selectedTabUnavailable = false;
-      return { status: view().status };
+      } else {
+        selectedTabUnavailable = false;
+        if (binding && activeTab?.id === binding.tabId) lastActiveTabId = reportedActiveTabId;
+      }
+      onChange?.();
+      return { status: view().status, binding: binding && { ...binding } };
       });
     },
-    async listTabs() { return tabs.map(tab => ({ ...tab, browserId: pairing.browserId, bound: binding?.tabId === tab.id })); },
+    listTabs() { return tabs.map(tab => ({ ...tab, browserId: pairing.browserId, bound: binding?.tabId === tab.id })); },
     async bind(input) {
       if (config.signInOnly) throw statusError('This connection only carries an explicit sign-in transfer', HTTP_STATUS.forbidden);
       return admitBinding(async () => {
       if (!pairing || disconnected || input.browserId !== pairing.browserId) throw statusError('Browser is not paired', HTTP_STATUS.forbidden);
       if (input.threadId !== config.threadId || fs.realpathSync(input.workspacePath) !== workspacePath) throw statusError('Host workspace/thread cannot be replaced', HTTP_STATUS.forbidden);
-      if (!tabs.some(tab => tab.id === input.tabId && (input.conversationId ? tab.conversationId === input.conversationId : input.openingId === config.openingId && opaque(input.openingId) && tab.openingId === input.openingId))) throw statusError('Selected tab does not own the conversation', HTTP_STATUS.forbidden);
+       const selected = tabs.find(tab => tab.id === input.tabId && (input.conversationId ? tab.conversationId === input.conversationId :
+         input.openingId ? input.openingId === config.openingId && opaque(input.openingId) && tab.openingId === input.openingId : tab.homeTab));
+       if (!selected) throw statusError('Selected tab does not own the conversation', HTTP_STATUS.forbidden);
       // Repeating Observe on the same selection preserves its pending reply and exact native owners.
-      if (binding?.tabId === input.tabId && binding.conversationId === input.conversationId) return { ...binding };
+       const conversationId = input.conversationId ?? null;
+       if (selected.homeTab && conversationId === null && !input.openingId && config.allowBlankOpening === false) throw statusError(CHAT_SELECTION_REQUIRED_MESSAGE, HTTP_STATUS.forbidden);
+       if (binding?.tabId === input.tabId && binding.conversationId === conversationId) return { ...binding };
       await requireSettledBinding();
-      return replaceBinding(input);
+       const openingId = selected.homeTab && conversationId === null ? input.openingId ?? randomUUID() : input.openingId;
+       const result = await replaceBinding({ ...input, conversationId, ...(openingId ? { openingId } : {}) });
+       if (reportedActiveTabId === input.tabId) lastActiveTabId = reportedActiveTabId;
+       onChange?.();
+       return result;
+      });
+    },
+    async registerWorkerOpening(owner, openingId) {
+      return admitBinding(async () => {
+        if (config.signInOnly || disconnected || !sameBinding(owner, binding) || !opaque(openingId) || workerOpenings.has(openingId) || workerOpenings.size >= MAX_REQUEST_IDS)
+          throw statusError(WORKER_OPENING_UNAVAILABLE_MESSAGE, HTTP_STATUS.forbidden);
+        workerOpenings.add(openingId); return true;
+      });
+    },
+    async releaseWorkerOpening(owner, openingId) {
+      return admitBinding(async () => {
+        if (!sameBinding(owner, binding) || activeWorker?.child.openingId === openingId) return false;
+        if (workerTarget?.openingId === openingId) workerTarget = null;
+        return workerOpenings.delete(openingId);
+      });
+    },
+    async requestWorkerTarget(owner, input) {
+      return admitBinding(async () => {
+        if (config.signInOnly || disconnected || activeWorker || workerTarget || !sameBinding(owner, binding) ||
+            !opaque(input?.workerId) || !opaque(input?.openingId) || !workerOpenings.has(input.openingId))
+          throw statusError(WORKER_OPENING_UNAVAILABLE_MESSAGE, HTTP_STATUS.forbidden);
+        workerTarget = { workerId: input.workerId, openingId: input.openingId, parent: binding };
+        return buildWorkerTargetUrl(input.openingId);
+      });
+    },
+    async activateWorker(owner, input) {
+      return admitBinding(async () => {
+        if (config.signInOnly || disconnected || activeWorker || !sameBinding(owner, binding) ||
+            input?.threadId !== config.threadId || input?.workspacePath !== workspacePath || !opaque(input?.workerId) ||
+            !opaque(input?.openingId) || !workerOpenings.has(input.openingId) || !Number.isSafeInteger(input?.tabId) || input.tabId === binding.tabId ||
+            (workerTarget && (workerTarget.workerId !== input.workerId || workerTarget.openingId !== input.openingId)) ||
+            !tabs.some(tab => tab.id === input.tabId && tab.openingId === input.openingId && tab.conversationId === null))
+          throw statusError(WORKER_TAB_OWNERSHIP_MESSAGE, HTTP_STATUS.forbidden);
+        const parent = binding;
+        binding = Object.freeze({ leaseId: parent.leaseId, epoch: randomUUID(), browserId: parent.browserId, tabId: input.tabId,
+          conversationId: null, openingId: input.openingId, threadId: config.threadId, workspacePath });
+        activeWorker = { workerId: input.workerId, parent, child: binding }; workerTarget = null;
+        owners = new RequestOwners(); owners.bind(binding); ownerSets.set(binding.epoch, owners);
+        observation = null; observedAt = null; nonce = null; selectedTabUnavailable = false;
+        return { ...binding };
+      });
+    },
+    async restoreWorker(owner, workerId) {
+      return admitBinding(async () => {
+        if (!activeWorker || activeWorker.workerId !== workerId || !sameBinding(owner, activeWorker.parent) || !sameBinding(binding, activeWorker.child))
+          throw statusError(WORKER_BINDING_LOST_MESSAGE, HTTP_STATUS.conflict);
+        const childOpeningId = activeWorker.child.openingId, childOwners = ownerSets.get(activeWorker.child.epoch);
+        childOwners?.clear(); ownerSets.delete(activeWorker.child.epoch);
+        binding = activeWorker.parent; activeWorker = null; workerTarget = null; workerOpenings.delete(childOpeningId);
+        owners = ownerSets.get(binding.epoch);
+        if (!owners) throw statusError(PARENT_REQUEST_OWNERSHIP_LOST_MESSAGE, HTTP_STATUS.conflict);
+        observation = null; observedAt = null; nonce = null; selectedTabUnavailable = false;
+        return { ...binding };
       });
     },
     async renewBinding(owner) {
@@ -146,7 +287,13 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
     },
     async poll() {
       if (!pairing || disconnected || selectedTabUnavailable) return { binding: null };
-      if (!binding) return { binding: null, ...(config.targetUrl ? { targetUrl: config.targetUrl } : {}) };
+      if (openChatRequest && binding?.conversationId === openChatRequest.conversationId) openChatRequest = null;
+      if (openChatRequest && Date.now() - openChatRequest.at > OBSERVATION_MAX_AGE_MS) openChatRequest = null;
+      const selection = {
+        ...(chatListNonce ? { [CHAT_LIST_NONCE_FIELD]: chatListNonce } : {}),
+        ...(openChatRequest ? { [OPEN_CHAT_URL_FIELD]: `${CHATGPT_ORIGIN}/c/${openChatRequest.conversationId}` } : {}),
+      };
+      if (!binding) return { binding: null, ...(config.targetUrl ? { targetUrl: config.targetUrl } : {}), ...selection };
       const current = binding;
       const claimed = delivery && view().status === BRIDGE_READY_STATUS ? await delivery.poll(current) : null;
       const watched = delivery ? await delivery.readback(current) : null;
@@ -155,7 +302,11 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
       const stopReadback = delivery ? await delivery.stopReadback(current) : null;
       if (!sameBinding(current, binding) || disconnected) return { binding: null };
       const showTabId = showRequested ? binding.tabId : undefined; showRequested = false;
-      nonce = randomUUID(); return { binding: { ...binding }, nonce, operation, readback, stopOperation, stopReadback, ...(showTabId !== undefined ? { showTabId } : {}), appIdentities: await getAppIdentities(binding) };
+      nonce = randomUUID();
+      const workerTargetUrl = workerTarget && sameBinding(workerTarget.parent, binding) ? buildWorkerTargetUrl(workerTarget.openingId) : undefined;
+      return { binding: { ...binding }, nonce, operation, readback, stopOperation, stopReadback,
+        ...selection,
+        ...(workerTargetUrl ? { [WORKER_TARGET_FIELD]: workerTargetUrl } : {}), ...(showTabId !== undefined ? { showTabId } : {}), appIdentities: await getAppIdentities(binding) };
     },
     async observe(input) {
       if (disconnected || selectedTabUnavailable || !sameBinding(input?.binding, binding) || !nonce || input.nonce !== nonce) return false;
@@ -167,8 +318,13 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
       if (models.some(model => !model.id || !model.label)) return false;
       let adopted = false;
       if (binding.conversationId === null && binding.openingId && value.conversationId) {
-        if (value.delivery?.receipt?.conversationId !== value.conversationId || !await adoptOpening(input.binding, value.delivery.operationId, value.delivery.receipt)) return false;
-        adopted = true; // Durable identity precedes user receipt acceptance; original operation arguments stay immutable.
+        if (value.delivery?.receipt?.conversationId === value.conversationId) {
+          if (!await adoptOpening(input.binding, value.delivery.operationId, value.delivery.receipt)) return false;
+          adopted = true; // Durable identity precedes user receipt acceptance; original operation arguments stay immutable.
+        } else if (value.openingActive === true) {
+          if (!await adoptOpeningConversation(input.binding, value.conversationId)) return false;
+          adopted = true; // The owned blank chat advanced before its user row became readable; keep observing the same tab.
+        } else return false;
       }
       if (value.conversationId !== binding.conversationId) return false;
       const firstObservation = !observation;
@@ -229,8 +385,8 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
     },
     async disconnect() {
       return admitBinding(async () => {
-      disconnected = true; owners.clear(); binding = null; nonce = null; observation = null; observedAt = null;
-      await persist(); return { status: 'disconnected' };
+      disconnected = true; clearOwnerSets(); activeWorker = null; workerTarget = null; workerOpenings.clear(); binding = null; nonce = null; observation = null; observedAt = null;
+      await persist(); onChange?.(); return { status: 'disconnected' };
       });
     },
     async enqueue(operation) {
@@ -242,7 +398,7 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
       return { id: randomUUID() };
       });
     },
-    async close() { closing = true; owners.clear(); await Promise.allSettled([...active]); if (server?.listening) await new Promise(resolve => server.close(resolve)); },
+    async close() { closing = true; clearOwnerSets(); activeWorker = null; workerTarget = null; workerOpenings.clear(); await Promise.allSettled([...active]); if (server?.listening) await new Promise(resolve => server.close(resolve)); },
   };
   async function handle(req, res) {
     if (!validateHost(req, res)) return;
@@ -279,6 +435,7 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
     }
     if (route === ROUTES.status && req.method === GET) return reply(res, HTTP_STATUS.ok, view());
     if (route === ROUTES.tabs && req.method === POST) { await bridge.reportTabs(input); return reply(res, HTTP_STATUS.ok, await bridge.listTabs()); }
+    if (route === ROUTES.chats && req.method === POST) return reply(res, HTTP_STATUS.ok, { accepted: await bridge.reportChats(input) });
     if (route === ROUTES.bind && req.method === POST) return reply(res, HTTP_STATUS.ok, await bridge.bind({ ...input, threadId: config.threadId, workspacePath }));
     if (route === ROUTES.poll && req.method === GET) return reply(res, HTTP_STATUS.ok, await bridge.poll());
     if (route === ROUTES.observe && req.method === POST) return reply(res, HTTP_STATUS.ok, { accepted: await bridge.observe(input) });

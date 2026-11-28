@@ -111,6 +111,7 @@ const DEFAULTS = {
   voiceProvider: "",
   voiceModel: "",
   voiceApiBase: "",
+  voiceApiKey: "",
   // "auto" keeps Groq (existing behaviour) unless Sarvam is the only key set.
   sttProvider: "auto",
   sttModel: "whisper-large-v3-turbo",
@@ -461,6 +462,7 @@ export function loadConfig(envPath = path.join(process.cwd(), ".env"), { globalE
     voiceProvider: (pick("VOICE_PROVIDER") || DEFAULTS.voiceProvider).trim().toLowerCase(),
     voiceModel: pick("VOICE_MODEL") || DEFAULTS.voiceModel,
     voiceApiBase: pick("VOICE_API_BASE") || DEFAULTS.voiceApiBase,
+    voiceApiKey: pick("VOICE_API_KEY") || DEFAULTS.voiceApiKey,
     voiceContextWindow: posInt(pick('VOICE_CONTEXT_WINDOW'), 0), // Tokens; zero uses the selected provider's window.
     voiceTaskLimit: posInt(pick('VOICE_TASK_LIMIT'), VOICE_TASK_LIMIT),
     voiceMaxParallelJobs: clampInt(pick('VOICE_MAX_PARALLEL_JOBS'), 1, VOICE_PARALLEL_JOBS_LIMIT, VOICE_MAX_PARALLEL_JOBS), // Independent voice workers, plus one status/stop-only turn at capacity.

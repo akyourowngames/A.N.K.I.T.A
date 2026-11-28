@@ -102,6 +102,29 @@ test('desktop skill toggles update live chats and survive restart', async t => {
   assert.match(restored.agentFor(restored.listTeammates()[0].id).messages[0].content, /commit-review:/);
 });
 
+test('desktop chats without a project share one existing workspace folder', async t => {
+  const file = temporaryStore(t);
+  const directory = path.dirname(file);
+  const options = {
+    teammateFile: file, settingsFile: path.join(directory, 'settings.json'), sessionsDir: directory, channelsFile: path.join(directory, 'channels.json'),
+    projectsFile: path.join(directory, 'projects.json'), browserFile: path.join(directory, 'browser.json'),
+    credentialFile: path.join(directory, 'credentials.json'), envPath: path.join(directory, 'config.env'),
+    bootstrap: async () => ({ client: {}, tool: null, models: [{ id: 'fast', tools: true }], model: 'fast', provider: { name: 'test' } }),
+    config: { provider: 'test', tools: true, model: '', memoryConsolidation: false },
+    mcp: { reconcile: async () => {}, ensureComposio: async () => {}, summaries: () => [], alwaysOnIds: () => [], specs: () => [], has: () => false, closeAll: async () => {} },
+  };
+  const engine = new DesktopEngine(options);
+  await engine.init();
+  const expected = engine.workspaceFor(null);
+  assert.equal(expected, fs.realpathSync(path.join(directory, 'chatgpt-workspace')));
+  assert.equal(fs.statSync(expected).isDirectory(), true, 'the projectless folder is created before use');
+  const id = engine.listTeammates()[0].id;
+  assert.equal(engine.agentFor(id).cwd, expected, 'commands start in the projectless folder');
+  assert.equal(engine.contextForJob({ threadId: id }).workspacePath, expected, 'scheduled work uses the same folder');
+  engine.assignProject(id, null);
+  assert.equal(engine.agentFor(id).cwd, expected, 'choosing No project returns to the predictable folder');
+});
+
 test('desktop engine streams a turn, persists the thread, and restores it', async t => {
   const file = temporaryStore(t);
   const directory = path.dirname(file);

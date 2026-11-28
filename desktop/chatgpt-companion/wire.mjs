@@ -10,6 +10,7 @@ export const wire = Object.freeze({
     39665
   ],
   "pollMs": 2000,
+  "activePollMs": 250,
   "chatgptMatch": "https://chatgpt.com/*",
   "chromeSetupMessage": "In ANKITA, open Settings → Providers, choose My Chrome, then click Use my Chrome. Keep this Chrome profile open.",
   "pageAdapterFiles": [
@@ -24,6 +25,7 @@ export const wire = Object.freeze({
     "height": 760
   },
   "appResourcePattern": "^\\/(asdk_app_[A-Za-z0-9_-]{1,160})\\/(link_[A-Za-z0-9_-]{1,160})\\/([^/\\s]{1,200})$",
+  "workerTargetField": "workerTargetUrl",
   "chatgptOrigin": "https://chatgpt.com",
   "routes": {
     "hello": "/hello",
@@ -31,6 +33,7 @@ export const wire = Object.freeze({
     "signIn": "/sign-in",
     "pair": "/pair",
     "tabs": "/tabs",
+    "chats": "/chats",
     "bind": "/bind",
     "poll": "/poll",
     "observe": "/observe",
@@ -42,6 +45,9 @@ export const wire = Object.freeze({
   "storageKey": "ankitaCompanionSession",
   "maxTabs": 50,
   "maxRequests": 200,
+  "chatListNonceField": "chatListNonce",
+  "openChatUrlField": "openChatUrl",
+  "maxChats": 100,
   "maxModels": 32,
   "maxIdChars": 200,
   "conversationPattern": "(?:^|\\/)c\\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\\/|$)",

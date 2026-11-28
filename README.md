@@ -65,15 +65,20 @@ The installer includes the application runtime; Node.js is only needed to run fr
 <details>
 <summary>🖱️ Set up webpage capture</summary>
 
-The capture helper is included in the desktop package and must be loaded into your browser separately:
+The combined extension is included in the desktop package and must be loaded
+into your browser once:
 
 1. Open **Browser helper** beside the desktop mascot or in the island's settings.
-2. Choose **Open helper folder**.
-3. On Chrome/Edge's Extensions page, enable Developer mode, choose **Load unpacked** and select that folder.
-4. Use **Copy pairing code** in Ankita and paste it into the helper popup.
+2. Choose **Open ChatGPT Companion folder**.
+3. On Chrome/Edge's Extensions page, enable Developer mode, choose **Load unpacked**
+   and select the **ANKITA ChatGPT Companion** folder.
+4. Open the extension popup, expand **Browser control and page capture**, and paste the code from Ankita.
 5. Drag a mascot onto an HTTP/HTTPS page. Review the captured attachment in chat.
 
-The helper extracts readable document text. Browser-internal pages, extension stores and inaccessible frames/viewers cannot be captured. Details and recovery steps are in the [companion guide](docs/guides/desktop-companion.md#webpage-capture-and-responsiveness--2026-10-05).
+The extension extracts readable document text only after an explicit drop.
+Browser-internal pages, extension stores and inaccessible frames/viewers
+cannot be captured. Details and recovery steps are in the
+[companion guide](docs/guides/desktop-companion.md#webpage-capture-and-responsiveness--2026-10-05).
 </details>
 
 ## 🧰 Tools
@@ -155,7 +160,8 @@ Desktop checks use isolated fixture configuration and temporary evidence folders
 ```text
 desktop/electron/       windows, IPC, agent hosting, capture, vault and scheduler
 desktop/renderer/       React workspace, companion, readers and live tool UI
-desktop/browser-helper/ Chrome/Edge capture extension
+desktop/chatgpt-companion/ one Chrome/Edge extension for ChatGPT, browser control and page capture
+desktop/browser-helper/ browser modules shared by the app and combined extension
 desktop/shared/         typed contracts, state and interaction helpers
 src/                    CLI, agent, providers, automation, channels and memory
 tools/                  core and deferred tool families

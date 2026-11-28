@@ -51,7 +51,7 @@ const server = await createServer({ configFile: path.join(repo, 'desktop/vite.co
 try {
   await bridge.start(); await server.listen();
   bridge.server.on('request', (request,response) => {response.on('finish',()=>console.log('Bridge fixture request: ' + JSON.stringify({method:request.method,route:request.url,origin:request.headers.origin,status:response.statusCode})));});
-  const helper = path.join(repo, 'desktop/browser-helper');
+  const helper = path.join(repo, 'desktop/chatgpt-companion');
   const options = { headless: true, channel: process.env.ANKITA_CAPTURE_BROWSER_CHANNEL || 'chromium', args: ['--disable-extensions-except=' + helper, '--load-extension=' + helper], viewport: {width: 960, height: 640} };
   // An explicit channel can exercise an installed Edge/Chrome; default is Playwright Chromium.
   context = await chromium.launchPersistentContext(path.join(artifacts, 'browser-profile'), options);
@@ -60,11 +60,12 @@ try {
   const extensionId = new URL(worker.url()).host;
   const popup = await context.newPage();
   await popup.goto('chrome-extension://' + extensionId + '/popup.html');
-  await popup.getByLabel('ANKITA pairing code').fill(JSON.stringify(bridge.setup()));
-  await popup.getByRole('button', {name: 'Pair with ANKITA', exact: true}).click();
-  await popup.waitForFunction(() => document.querySelector('#status').textContent !== 'Pairing…');
-  console.log('Helper pairing status: ' + await popup.locator('#status').textContent());
-  await popup.getByText('Paired. Drag a teammate onto a webpage.', {exact:true}).waitFor();
+  await popup.locator('.browser-control > summary').click();
+  await popup.getByLabel('ANKITA browser pairing code').fill(JSON.stringify(bridge.setup()));
+  await popup.getByRole('button', {name: 'Pair browser', exact: true}).click();
+  await popup.waitForFunction(() => document.querySelector('#browser-status').textContent.includes('Paired.'));
+  console.log('Unified companion browser pairing status: ' + await popup.locator('#browser-connection').textContent());
+  await popup.getByText('Paired. Drag a teammate onto a webpage to attach it.', {exact:true}).waitFor();
   console.log('PASS real MV3 popup → service worker → one-use HTTP pairing');
   const url = server.resolvedUrls.local[0];
   renderer = await context.newPage();

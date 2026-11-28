@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Agent } from '../../src/core/agent.mjs';
@@ -21,12 +22,13 @@ test('parallel voice capacity is bounded separately from typed subagents', () =>
 
 test('Baseten and voice settings load separately from typed chat settings', () => {
   const file = path.join(temporary, '.env');
-  fs.writeFileSync(file, 'PROVIDER=kilo\nMODEL=typed-model\nVOICE_PROVIDER=Baseten\nVOICE_MODEL=voice-model\nVOICE_API_BASE=https://voice.invalid/v1\nBASETEN_API_KEY=fixture-key\nBASETEN_MAX_TOKENS=32\nBASETEN_REASONING_EFFORT=invalid\n');
+  fs.writeFileSync(file, 'PROVIDER=kilo\nMODEL=typed-model\nVOICE_PROVIDER=Baseten\nVOICE_MODEL=voice-model\nVOICE_API_BASE=https://voice.invalid/v1\nVOICE_API_KEY=fixture-voice-key\nBASETEN_API_KEY=fixture-key\nBASETEN_MAX_TOKENS=32\nBASETEN_REASONING_EFFORT=invalid\n');
   const config = loadConfig(file, { globalEnvFile: path.join(temporary, 'absent') });
   assert.equal(config.provider, 'kilo');
   assert.equal(config.model, 'typed-model');
   assert.equal(config.voiceProvider, 'baseten');
   assert.equal(config.voiceModel, 'voice-model');
+  assert.equal(config.voiceApiKey, 'fixture-voice-key');
   assert.equal(config.basetenMaxTokens, 400, 'reasoning needs room before any answer tokens');
   assert.equal(config.basetenReasoningEffort, 'low');
   assert.equal(resolveProvider('baseten').keyConfig, 'basetenApiKey');
@@ -86,6 +88,42 @@ test('voice endpoint override wins and its key never comes from the chat provide
   assert.equal(voice.createVoiceBrain({ voiceProvider: 'kilo' }).client.apiKey, '');
   assert.throws(() => voice.createVoiceBrain({ voiceProvider: 'baseten' }), /BASETEN_API_KEY/);
   assert.throws(() => voice.createVoiceBrain({ voiceProvider: 'unknown' }), /VOICE_PROVIDER/);
+});
+
+test('an OpenAI-compatible voice service keeps its own URL, key and model', () => {
+  const brain = voice.createVoiceBrain({ voiceProvider: 'custom', voiceApiBase: 'https://voice.invalid/v1', voiceApiKey: 'voice-key',
+    voiceModel: 'voice-model', apiBase: 'https://chat.invalid/v1', apiKey: 'chat-key' });
+  assert.equal(brain.client.baseUrl, 'https://voice.invalid/v1');
+  assert.equal(brain.client.apiKey, 'voice-key', 'never the typed-chat key');
+  assert.equal(brain.model, 'voice-model');
+  assert.equal(brain.label, 'OpenAI-compatible');
+  assert.throws(() => voice.createVoiceBrain({ voiceProvider: 'custom', voiceModel: 'voice-model' }), /base URL/);
+  assert.throws(() => voice.createVoiceBrain({ voiceProvider: 'custom', voiceApiBase: 'https://voice.invalid/v1' }), /model name/);
+  const local = voice.createVoiceBrain({ voiceProvider: 'custom', voiceApiBase: 'http://localhost:1234/v1', voiceModel: 'local-model' });
+  assert.equal(local.client.apiKey, '', 'a local service may need no key');
+});
+
+test('an OpenAI-compatible voice brain round-trips through its own endpoint', async t => {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      requests.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(body) });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'Ready.' } }] }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const brain = voice.createVoiceBrain({ voiceProvider: 'custom', voiceApiBase: `http://127.0.0.1:${server.address().port}/v1`,
+    voiceApiKey: 'voice-key', voiceModel: 'voice-model' });
+  const agent = new Agent({ client: brain.client, config: { tools: false, maxTokens: 32, maxTokensExplicit: true }, skillsEnabled: false, autoProject: false });
+  agent.model = brain.model;
+  await agent.streamAttempt();
+  assert.equal(requests[0].url, '/v1/chat/completions');
+  assert.equal(requests[0].auth, 'Bearer voice-key');
+  assert.equal(requests[0].body.model, 'voice-model');
 });
 
 test('voice turn pins the whole tool loop and restores chat after success or failure', async () => {

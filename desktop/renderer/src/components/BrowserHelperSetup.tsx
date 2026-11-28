@@ -25,9 +25,9 @@ export function BrowserHelperSetup() {
     } catch (error) { setStatus(explain(error)); }
   };
   return <div className="companion-helper-setup">
-    <button type="button" onClick={() => { void window.ankita.invoke<{ unavailable?: CaptureUnavailable }>(CAPTURE_ACTIONS.openHelper).then(result => { if (result?.unavailable) setStatus(explainUnavailable(result.unavailable)); }).catch(error => setStatus(explain(error))); }}>Open helper folder</button>
+    <button type="button" onClick={() => { void window.ankita.invoke<{ unavailable?: CaptureUnavailable }>(CAPTURE_ACTIONS.openHelper).then(result => { if (result?.unavailable) setStatus(explainUnavailable(result.unavailable)); }).catch(error => setStatus(explain(error))); }}>Open ChatGPT Companion folder</button>
     <button type="button" onClick={() => void pair()}>Copy pairing code</button>
-    <p>In Chrome or Edge's Extensions page, enable Developer mode and choose Load unpacked for this folder. Paste the pairing code into its popup, then drag a mascot onto a webpage.</p>
+    <p>Load the ChatGPT Companion folder once in Chrome or Edge. Open its popup, expand Browser control and page capture, and paste the code. Then drag a mascot onto a webpage when you want to attach it.</p>
     {code && <input readOnly aria-label="Browser pairing code" value={code} onFocus={event => event.target.select()} />}
     {status && <span role="status">{status}</span>}
   </div>;

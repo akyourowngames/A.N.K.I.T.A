@@ -41,6 +41,25 @@ test('semantic recall retrieves a paraphrase without keyword overlap and uses th
   assert.doesNotMatch(JSON.stringify(found), /test-secret/);
 });
 
+test('semantic ties rank the less-aged fact first by effective confidence', async t => {
+  const { ctx, store } = setup(t);
+  const older = store.add({ text: 'Enjoys ceramics during winter', kind: 'preference', confidence: 1 });
+  const newer = store.add({ text: 'Enjoys ceramics with friends', kind: 'preference', confidence: 1 });
+  const oldAt = new Date(Date.now() - 120 * 86400000).toISOString();
+  const freshAt = new Date(Date.now() - 60 * 86400000).toISOString();
+  store.mutate(() => {
+    store.facts.find(fact => fact.id === older.id).lastRecalledAt = oldAt;
+    store.facts.find(fact => fact.id === newer.id).lastRecalledAt = freshAt;
+  });
+  ctx.config = { ...ctx.config, memoryStaleDays: 30, memoryForgetDays: 365 };
+  const found = JSON.parse(await recall({ query: 'ceramics', project: 'personal', includeStale: true }, ctx));
+  const ids = found.results.map(fact => fact.id);
+  assert.ok(ids.indexOf(newer.id) < ids.indexOf(older.id));
+  assert.equal(found.results.find(fact => fact.id === older.id).confidence, 1);
+  assert.ok(found.results.find(fact => fact.id === newer.id).effectiveConfidence >
+    found.results.find(fact => fact.id === older.id).effectiveConfidence);
+});
+
 test('unchanged documents and repeated queries are cached; edits and model changes invalidate vectors', async t => {
   const { ctx, store, preferred, calls } = setup(t);
   const query = { query: 'An artistic pastime?', project: 'personal' };

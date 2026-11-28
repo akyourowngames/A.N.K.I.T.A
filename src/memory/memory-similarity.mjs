@@ -10,6 +10,9 @@
  */
 export const DEFAULT_DEDUP_THRESHOLD = 0.85; // Above this, one fact, not two.
 export const DEFAULT_CONFLICT_LOW = 0.55; // Below this, unrelated.
+export const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000; // Shared day length for stale and forget windows.
+export const EFFECTIVE_CONFIDENCE_FLOOR = 0.35; // Keep old facts as evidence while weakening their authority.
+const CONFIDENCE_HALVING_FACTOR = 0.5; // Each additional stale window halves the reducible confidence.
 const MAX_COMPARE_FACTS = 2000; // Bounds a pathological profile without skipping recent facts.
 // English negation changes a fact's meaning even when its words or embedding are close.
 const NEGATION_PATTERN = /\b(?:no|not|never|without|cannot|neither|nor|[a-z]+n['’]t)\b/iu;
@@ -127,5 +130,22 @@ export function isStale(fact, { staleDays, now = Date.now() } = {}) {
   if (!Number.isFinite(days) || days <= 0) return false;
   const at = Date.parse(fact.lastRecalledAt || fact.updatedAt || fact.createdAt || '');
   if (!Number.isFinite(at)) return false;
-  return now - at > days * 86400000;
+  return now - at > days * MILLISECONDS_PER_DAY;
+}
+
+/** Reduce old facts at recall time only; the stored confidence remains unchanged. */
+export function effectiveConfidence(fact, { staleDays, now = Date.now() } = {}) {
+  const confidence = Number(fact?.confidence);
+  if (!Number.isFinite(confidence)) return 0;
+  const stored = Math.min(1, Math.max(0, confidence));
+  if (!fact || fact.always === true) return stored;
+  const days = Number(staleDays);
+  if (!Number.isFinite(days) || days <= 0) return stored;
+  const at = Date.parse(fact.lastRecalledAt || fact.updatedAt || fact.createdAt || '');
+  if (!Number.isFinite(at)) return stored;
+  const ageDays = Math.max(0, (now - at) / MILLISECONDS_PER_DAY);
+  if (ageDays <= days) return stored;
+  const staleWindows = (ageDays - days) / days;
+  const remaining = EFFECTIVE_CONFIDENCE_FLOOR + (1 - EFFECTIVE_CONFIDENCE_FLOOR) * Math.pow(CONFIDENCE_HALVING_FACTOR, staleWindows);
+  return stored * remaining;
 }

@@ -1,4 +1,4 @@
-import { loadSkills } from '../../src/core/skills.mjs';
+import { loadSkillCatalog, skillLoadFailure } from '../../src/core/skills.mjs';
 import { capOutput } from '../shared/_shared.mjs';
 import { SKILL_OUTPUT_BYTES } from '../../src/skills/layout.mjs';
 
@@ -17,9 +17,10 @@ export function run(args = {}, ctx = {}) {
   if (ctx.disabledSkills?.has?.(requested) || ctx.disabledSkills?.includes?.(requested)) {
     return `Error: skill "${requested}" is disabled in Plugins > Skills.`;
   }
-  const skills = loadSkills();
-  const found = skills.find(skill => skill.name === requested);
-  if (!found) return `Unknown skill "${requested}". Available: ${skills.map(skill => skill.name).join(', ') || '(none)'}.`;
+  const catalog = loadSkillCatalog();
+  const found = catalog.skills.find(skill => skill.name === requested);
+  if (!found) return skillLoadFailure(catalog, requested)
+    || `Unknown skill "${requested}". Available: ${catalog.skills.map(skill => skill.name).join(', ') || '(none)'}.`;
   return renderSkill(found);
 }
 
