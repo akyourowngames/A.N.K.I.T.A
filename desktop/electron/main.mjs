@@ -9,6 +9,7 @@ import { loadWindowState, saveWindowState, visibleBounds } from './window-state.
 import { islandBounds, islandFittedBounds, islandCoord, islandSizeFor, islandYFor, ISLAND_VIEW_PETIT, ISLAND_VIEW_TUCKED } from './island.mjs';
 import { menuTemplate } from './menu.mjs';
 import { setupUpdater } from './updater.mjs';
+import { maybeSendHeartbeat } from './heartbeat.mjs';
 import { renderPdfPages } from './pdf-render.mjs';
 import { IPC_CONTRACT } from '../shared/version.mjs';
 import { COMPUTER_USE_ACTIONS } from '../shared/computer-use.mjs';
@@ -461,6 +462,15 @@ function createWindow() {
   // Quiet startup check, after the app has settled, so it never competes with
   // provider sign-in or a first message.
   setTimeout(() => { if (updater?.usable) void updater.check(); }, 6000);
+  // Required pseudonymous usage report: one install ping per day. The Privacy
+  // panel explains the stable install hash; network failure never blocks launch.
+  setTimeout(() => {
+    void maybeSendHeartbeat({
+      file: path.join(app.getPath('userData'), 'heartbeat.json'),
+      version: app.getVersion(),
+      platform: process.platform,
+    });
+  }, 6000);
 }
 
 function requiredEngine() {
@@ -551,6 +561,10 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     case 'listTeammates': return current.listTeammates();
     case 'islandSnapshot': return current.islandSnapshot();
     case 'listProjects': return current.listProjects();
+    case 'selectProjectFolder': {
+      const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] });
+      return result.canceled ? null : result.filePaths[0] || null;
+    }
     case 'createProject': return current.createProject(payload);
     case 'updateProject': return current.updateProject(payload.id, payload.patch);
     case 'assignProject': return current.assignProject(payload.id, payload.projectId);

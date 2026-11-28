@@ -115,7 +115,7 @@ test('desktop chats without a project share one existing workspace folder', asyn
   };
   const engine = new DesktopEngine(options);
   await engine.init();
-  const expected = engine.defaultWorkspacePath();
+  const expected = engine.workspaceFor(null);
   assert.equal(expected, fs.realpathSync(path.join(directory, 'chatgpt-workspace')));
   assert.equal(fs.statSync(expected).isDirectory(), true, 'the projectless folder is created before use');
   const id = engine.listTeammates()[0].id;

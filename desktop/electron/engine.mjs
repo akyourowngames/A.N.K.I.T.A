@@ -303,6 +303,7 @@ export class DesktopEngine {
     emit = () => {},
   } = {}) {
     this.teammates = new TeammateStore(teammateFile);
+    this.defaultWorkspacePath = path.join(path.dirname(teammateFile), CHATGPT_WORKSPACE_DIRECTORY);
     this.scheduleFile = scheduleFile;
     this.scheduler = null;
     this.routineDeliveries = new Map();
@@ -493,15 +494,9 @@ export class DesktopEngine {
     if (this.chatgptBrowser && this.chatgptBrowser !== browser) await this.chatgptBrowser.close();
     this.chatgptBrowser = browser ?? null;
   }
-  /** One predictable folder for chats without a selected project. */
-  defaultWorkspacePath() {
-    const workspacePath = path.join(path.dirname(this.teammates.file), CHATGPT_WORKSPACE_DIRECTORY);
-    fs.mkdirSync(workspacePath, { recursive: true });
-    return fs.realpathSync(workspacePath);
-  }
   /** A chosen project wins; otherwise commands and files use the projectless folder. */
   workspaceFor(project) {
-    return projectWorkspace(project) || this.defaultWorkspacePath();
+    return projectWorkspace(project) || this.ensureDefaultWorkspace();
   }
   browserContext(id) {
     const teammate = this.teammates.find(id);
@@ -836,16 +831,28 @@ export class DesktopEngine {
     fs.watchFile(this.projectsFile, { interval: 750, persistent: false }, this.projectFileWatcher);
   }
   createProject(input) {
-    const project = new ProjectStore(this.projectsFile).load().add(input);
+    const project = new ProjectStore(this.projectsFile).load().add({ ...input, path: this.validateProjectPath(input?.path) });
     this.emit({ type: 'projects-changed' });
     return projectSummary(project);
   }
   updateProject(id, patch) {
-    const project = new ProjectStore(this.projectsFile).load().update(id, patch);
+    const normalized = Object.hasOwn(patch || {}, 'path') ? { ...patch, path: this.validateProjectPath(patch.path) } : patch;
+    const project = new ProjectStore(this.projectsFile).load().update(id, normalized);
     if (!project) throw new Error('Project not found');
     this.refreshProjectAgents(id);
     this.emit({ type: 'projects-changed' });
     return projectSummary(project);
+  }
+  validateProjectPath(value) {
+    const candidate = String(value || '').trim();
+    if (!candidate) return '';
+    try {
+      const resolved = fs.realpathSync(candidate);
+      if (!fs.statSync(resolved).isDirectory()) throw new Error();
+      return resolved;
+    } catch {
+      throw new Error('Choose an existing folder for this project.');
+    }
   }
   addProjectTodo(id, text) {
     const project = new ProjectStore(this.projectsFile).load().addTodo(id, text);
@@ -889,6 +896,11 @@ export class DesktopEngine {
       if (this.teammates.find(threadId)?.projectId !== id) continue;
       agent.setProject(projectContext(project), project?.id || null, this.workspaceFor(project));
     }
+  }
+  ensureDefaultWorkspace() {
+    if (!this.defaultWorkspacePath) return null;
+    fs.mkdirSync(this.defaultWorkspacePath, { recursive: true });
+    return fs.realpathSync(this.defaultWorkspacePath);
   }
   assignProject(threadId, projectId) {
     if (this.turns.has(threadId)) throw new Error('Wait for this reply to finish before switching projects');
