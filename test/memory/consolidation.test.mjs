@@ -9,7 +9,7 @@ process.env.CONFIG_DIR = dir;
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const { recordTurn, saveSession } = await import('../../src/core/sessions.mjs');
 const { MemoryConsolidator } = await import('../../src/memory/consolidate.mjs');
-const { ProfileStore } = await import('../../src/memory/profile.mjs');
+const { ProfileStore, MAX_FORGOTTEN_HASHES } = await import('../../src/memory/profile.mjs');
 const { ProjectStore } = await import('../../src/memory/projects.mjs');
 const { Daemon } = await import('../../src/automation/daemon.mjs');
 const { RoutineStore } = await import('../../src/automation/routines.mjs');
@@ -130,6 +130,66 @@ test('a newer explicit correction and forgetting win over older pending consolid
   entry.plan.personal = [{ text: 'Prefers tea' }];
   c.apply(entry);
   assert.equal(s.load().facts.length, 0, 'forgotten facts must not be learned again from old transcripts');
+});
+
+test('forgetting one fact does not block other facts from the same old transcript', async () => {
+  const f = fixture();
+  const s = new ProfileStore(f.profileFile).load();
+  const forgotten = s.add({ text: 'I prefer green tea' });
+  const older = new Date(Date.now() - 86400000).toISOString();
+  s.forget(forgotten.id);
+  const c = new MemoryConsolidator({ ...f, extract: async () => '' });
+  await c.apply({ id: 'older-with-two-facts', at: older, plan: { personal: [
+    { text: 'I prefer green tea' }, { text: 'I enjoy hiking in winter' },
+  ], project: [] } });
+  const texts = new ProfileStore(f.profileFile).load().facts.map(fact => fact.text);
+  assert.deepEqual(texts, ['I enjoy hiking in winter']);
+});
+
+test('forgotten text hashes block older exact text, but not paraphrases or newer restatements', async () => {
+  const f = fixture();
+  const s = new ProfileStore(f.profileFile).load();
+  const forgotten = s.add({ text: 'I prefer green tea' });
+  const older = new Date(Date.now() - 86400000).toISOString();
+  s.forget(forgotten.id);
+  const savedProfile = fs.readFileSync(f.profileFile, 'utf8');
+  assert.doesNotMatch(savedProfile, /I prefer green tea/, 'the deleted text itself is not retained');
+  assert.match(savedProfile, /"hash": "[a-f\d]{64}"/i, 'only a fingerprint is retained');
+  const c = new MemoryConsolidator({ ...f, extract: async () => '' });
+  await c.apply({ id: 'older-exact', at: older, plan: { personal: [{ text: 'I prefer green tea' }], project: [] } });
+  assert.equal(new ProfileStore(f.profileFile).load().facts.length, 0, 'exact old text stays forgotten');
+  await c.apply({ id: 'older-paraphrase', at: older, plan: { personal: [{ text: 'I like green tea' }], project: [] } });
+  assert.deepEqual(new ProfileStore(f.profileFile).load().facts.map(fact => fact.text), ['I like green tea'],
+    'a paraphrase no longer matches the forgotten fingerprint');
+
+  const newerF = fixture();
+  const newerStore = new ProfileStore(newerF.profileFile).load();
+  const newerFact = newerStore.add({ text: 'I prefer green tea' });
+  newerStore.forget(newerFact.id);
+  const newerC = new MemoryConsolidator({ ...newerF, extract: async () => '' });
+  const newer = new Date(Date.now() + 1000).toISOString();
+  await newerC.apply({ id: 'newer-restatement', at: newer, plan: { personal: [{ text: 'I prefer green tea' }], project: [] } });
+  assert.deepEqual(new ProfileStore(newerF.profileFile).load().facts.map(fact => fact.text), ['I prefer green tea']);
+});
+
+test('forgotten fingerprints stay capped', () => {
+  const f = fixture();
+  const s = new ProfileStore(f.profileFile).load();
+  const facts = Array.from({ length: 101 }, (_, index) => s.add({ text: `Unique forgotten fact number ${index}` }));
+  for (const fact of facts) s.forget(fact.id);
+  assert.equal(s.load().data.forgottenHashes.length, MAX_FORGOTTEN_HASHES);
+});
+
+test('an existing store-wide watermark remains a migration guard for old profiles', async () => {
+  const f = fixture();
+  const s = new ProfileStore(f.profileFile).load();
+  const cutoff = new Date().toISOString();
+  s.mutate(() => { s.data.forgottenBefore = cutoff; });
+  const c = new MemoryConsolidator({ ...f, extract: async () => '' });
+  await c.apply({ id: 'legacy-old', at: new Date(Date.now() - 86400000).toISOString(), plan: {
+    personal: [{ text: 'An unrelated legacy fact' }], project: [],
+  } });
+  assert.equal(new ProfileStore(f.profileFile).load().facts.length, 0);
 });
 
 test('memory writes survive a staged-plan restart without duplicate project todos', async () => {

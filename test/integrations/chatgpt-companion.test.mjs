@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createCompanionBridge } from '../../services/chatgpt-bridge/server.mjs';
 import { RequestOwners } from '../../src/integrations/chatgpt-browser/request-owners.mjs';
-import { observeBoundTab, trustedPopup } from '../../desktop/chatgpt-companion/background.mjs';
-import { companionManifest, OBSERVATION_MAX_AGE_MS } from '../../services/chatgpt-bridge/config.mjs';
+import { ensureTarget, observeBoundTab, trustedPopup, companionPollDelay } from '../../desktop/chatgpt-companion/background.mjs';
+import { companionManifest, CHATGPT_ORIGIN, OBSERVATION_MAX_AGE_MS, OPENING_FRAGMENT_KEY } from '../../services/chatgpt-bridge/config.mjs';
+import { wire } from '../../desktop/chatgpt-companion/wire.mjs';
 import { BrowserOperationStore } from '../../src/integrations/chatgpt-browser/operation-store.mjs';
 import { BrowserDelivery } from '../../src/integrations/chatgpt-browser/delivery.mjs';
 import { ChatGptRuntime } from '../../src/integrations/chatgpt-browser/runtime.mjs';
@@ -28,6 +29,30 @@ async function paired(extraConfig = {}, delivery) {
   await bridge.reportTabs({ browserId, tabs: [{ id: 1, url: `https://chatgpt.com/c/${conversationId}`, title: 'Same title' }, { id: 2, url: `https://chatgpt.com/c/${otherConversation}`, title: 'Same title' }, { id: 3, url: 'https://unrelated.invalid/', title: 'Private unrelated tab' }] });
   return bridge;
 }
+
+test('an active Send, reply or Stop polls at the fast cadence while idle stays slow', () => {
+  const config = { pollMs: 2000, activePollMs: 250, chatListNonceField: 'chatListNonce', openChatUrlField: 'openChatUrl' };
+  for (const live of [{ operation: {} }, { readback: {} }, { stopOperation: {} }, { stopReadback: {} },
+    { chatListNonce: 'nonce' }, { openChatUrl: 'https://chatgpt.com/c/id' }])
+    assert.equal(companionPollDelay(live, config), 250);
+  assert.equal(companionPollDelay({ binding: {}, operation: null, readback: null }, config), 2000);
+});
+
+test('companion changes notify the owner window as soon as Chrome reports its chat list', async t => {
+  const changes = [];
+  const bridge = await createCompanionBridge({ config, secrets, onChange: () => changes.push('changed') });
+  t.after(() => bridge.close());
+  await bridge.pair({ extensionId, version: 1, browserId });
+  const beforeTabs = changes.length;
+  await bridge.reportTabs({ browserId, activeTabId: 1, tabs: [
+    { id: 1, url: `https://chatgpt.com/c/${conversationId}`, title: 'Current chat' },
+    { id: 2, url: `https://chatgpt.com/c/${otherConversation}`, title: 'Another chat' },
+  ] });
+  assert.ok(changes.length > beforeTabs, 'the settings page receives a change event without opening the extension popup');
+  assert.deepEqual(bridge.listTabs().map(tab => ({ id: tab.id, title: tab.title })), [
+    { id: 1, title: 'Current chat' }, { id: 2, title: 'Another chat' },
+  ]);
+});
 
 test('a stream notice pauses native actions while its first exact receipt and later final remain observable without restart', async t => {
   const store = new BrowserOperationStore({ directory: path.join(workspace, crypto.randomUUID()) }), delivery = new BrowserDelivery({ store });
@@ -120,6 +145,75 @@ test('two identical tab titles bind only the explicitly selected existing conver
     assert.equal(bridge.view().status, 'observing');
     assert.equal(bridge.view().accountReady, false);
   } finally { await bridge.close(); }
+});
+
+test('the owner can list visible ChatGPT chats and ask to open one exact existing chat', async t => {
+  const bridge = await paired(); t.after(() => bridge.close());
+  assert.equal(bridge.requestChatList(), true);
+  const first = await bridge.poll();
+  assert.ok(first[wire.chatListNonceField], 'the extension receives one bounded chat-list request');
+  assert.equal(await bridge.reportChats({ browserId, nonce: first[wire.chatListNonceField], chats: [
+    { id: conversationId, title: 'Greeting ankita proof' }, { id: otherConversation, title: 'Second chat' },
+  ] }), true);
+  assert.deepEqual(bridge.view().chats.map(chat => chat.title), ['Greeting ankita proof', 'Second chat']);
+
+  assert.equal(bridge.requestOpenChat(otherConversation), true);
+  const next = await bridge.poll();
+  assert.equal(next[wire.openChatUrlField], `${CHATGPT_ORIGIN}/c/${otherConversation}`);
+  assert.equal(bridge.requestOpenChat('not-a-conversation'), false);
+});
+
+test('a plain ChatGPT home tab binds as a new chat, then follows the active conversation', async t => {
+  const bridge = await paired({ modelMode: 'current' }); t.after(() => bridge.close());
+  const binding = await bridge.bind({ browserId, tabId: 1, conversationId, ...config });
+  let poll = await bridge.poll();
+  await bridge.observe({ binding, nonce: poll.nonce, snapshot: { ...snapshot, conversationId } });
+
+  await bridge.reportTabs({ browserId, activeTabId: 1, tabs: [
+    { id: 1, url: `${CHATGPT_ORIGIN}/`, title: 'ChatGPT home' },
+    { id: 2, url: `${CHATGPT_ORIGIN}/c/${otherConversation}`, title: 'Other chat' },
+  ] });
+  const fresh = bridge.view().binding;
+  assert.equal(fresh.tabId, 1);
+  assert.equal(fresh.conversationId, null);
+  assert.ok(fresh.openingId, 'the host assigns a fresh, opaque opening identity to a plain home page');
+  assert.notEqual(fresh.epoch, binding.epoch);
+  poll = await bridge.poll();
+  assert.equal(await bridge.observe({ binding: fresh, nonce: poll.nonce, snapshot: { ...snapshot, conversationId: null } }), true);
+  assert.equal(bridge.view().status, 'ready');
+
+  await bridge.reportTabs({ browserId, activeTabId: 2, tabs: [
+    { id: 1, url: `${CHATGPT_ORIGIN}/`, title: 'ChatGPT home' },
+    { id: 2, url: `${CHATGPT_ORIGIN}/c/${otherConversation}`, title: 'Other chat' },
+  ] });
+  assert.equal(bridge.view().binding.tabId, 2, 'focusing another ChatGPT tab follows it without a popup selection');
+  assert.equal(bridge.view().binding.conversationId, otherConversation);
+});
+
+test('a dispatched blank chat adopts its real conversation before the user row is readable', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-opening-adopt-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const store = new BrowserOperationStore({ directory }), delivery = new BrowserDelivery({ store });
+  const bridge = await paired({ modelMode: 'current' }, delivery); t.after(() => bridge.close());
+  await bridge.reportTabs({ browserId, activeTabId: 1, tabs: [{ id: 1, url: `${CHATGPT_ORIGIN}/`, title: 'ChatGPT home' }] });
+  const opening = await bridge.bind({ browserId, tabId: 1, conversationId: null, ...config });
+  assert.equal(opening.conversationId, null); assert.ok(opening.openingId);
+  let poll = await bridge.poll();
+  assert.equal(await bridge.observe({ binding: opening, nonce: poll.nonce, snapshot: { ...snapshot, conversationId: null } }), true);
+
+  const nextConversation = crypto.randomUUID();
+  poll = await bridge.poll();
+  assert.equal(await bridge.observe({ binding: opening, nonce: poll.nonce,
+    snapshot: { ...snapshot, conversationId: nextConversation, openingActive: true } }), false,
+  'an un-dispatched home navigation is not adopted');
+
+  const operation = { id: crypto.randomUUID(), binding: opening, kind: 'send', text: 'First message' };
+  await store.queue(operation); await store.claim(operation.id, opening); await store.dispatch(operation.id, opening);
+  poll = await bridge.poll();
+  assert.equal(await bridge.observe({ binding: opening, nonce: poll.nonce,
+    snapshot: { ...snapshot, conversationId: nextConversation, openingActive: true } }), true);
+  assert.equal(bridge.view().binding.conversationId, nextConversation, 'the same tab keeps observing its real chat without a receipt');
+  assert.equal(bridge.view().status, 'ready');
 });
 
 test('host renewal keeps the selected conversation and requires fresh observation with a new epoch', async () => {
@@ -399,6 +493,137 @@ test('exact request join refuses unknown requests, changed lease and conflicting
   await assert.rejects(owners.resolve({ leaseId: binding.leaseId, requestId: 'request-one' }), /ambiguous|conflict/i);
 });
 
+test('a fresh worker chat temporarily owns the same gateway lease and restores the parent request owner', async t => {
+  const bridge = await paired({ modelMode: 'current' }); t.after(() => bridge.close());
+  const parent = await bridge.bind({ browserId, tabId: 1, conversationId, ...config });
+  const observe = async (binding, values = {}) => {
+    const command = await bridge.poll();
+    return bridge.observe({ binding, nonce: command.nonce, snapshot: { ...snapshot,
+      conversationId: binding.conversationId, requestIds: [], ...values } });
+  };
+  await observe(parent);
+  await observe(parent, { requestIds: ['parent-native-request'] });
+  assert.equal((await bridge.resolveRequestOwner({ leaseId: parent.leaseId, requestId: 'parent-native-request' })).epoch, parent.epoch);
+
+  const workerId = crypto.randomUUID(), openingId = crypto.randomUUID();
+  await bridge.registerWorkerOpening(parent, openingId);
+  const workerTargetUrl = await bridge.requestWorkerTarget(parent, { workerId, openingId });
+  assert.equal(workerTargetUrl, `${CHATGPT_ORIGIN}/#${OPENING_FRAGMENT_KEY}=${openingId}`);
+  const handoff = await bridge.poll();
+  assert.equal(handoff.binding.tabId, parent.tabId, 'opening a worker leaves the parent as the active binding until the host admits its tab');
+  assert.equal(handoff[wire.workerTargetField], workerTargetUrl);
+  await bridge.reportTabs({ browserId, tabs: [
+    { id: 1, url: `https://chatgpt.com/c/${conversationId}` },
+    { id: 4, url: `https://chatgpt.com/#${OPENING_FRAGMENT_KEY}=${openingId}` },
+  ] });
+  const child = await bridge.activateWorker(parent, { workerId, openingId, tabId: 4, threadId: config.threadId, workspacePath: config.workspacePath });
+  assert.equal((await bridge.poll())[wire.workerTargetField], undefined, 'the target is consumed when the worker binding is activated');
+  assert.equal(child.leaseId, parent.leaseId, 'the existing native gateway remains the only capability');
+  assert.notEqual(child.epoch, parent.epoch, 'the child receives a distinct owner scope');
+  await observe(child);
+  await observe(child, { requestIds: ['worker-native-request'] });
+  assert.equal((await bridge.resolveRequestOwner({ leaseId: child.leaseId, requestId: 'worker-native-request' })).epoch, child.epoch);
+
+  await bridge.restoreWorker(parent, workerId);
+  await observe(parent);
+  await observe(parent, { requestIds: ['parent-native-request'] });
+  assert.equal((await bridge.resolveRequestOwner({ leaseId: parent.leaseId, requestId: 'parent-native-request' })).epoch, parent.epoch);
+  assert.equal(bridge.view().binding.tabId, parent.tabId);
+});
+
+test('Chrome companion opens a host worker target without trying to replace the parent binding', async () => {
+  const previousChrome = globalThis.chrome, previousFetch = globalThis.fetch;
+  const openingId = crypto.randomUUID(), targetUrl = `${CHATGPT_ORIGIN}/#${OPENING_FRAGMENT_KEY}=${openingId}`;
+  const tabs = [], routes = []; let createdWindow;
+  globalThis.chrome = {
+    tabs: { query: async () => tabs },
+    windows: { create: async options => { createdWindow = options; const tab = { id: 8, url: options.url, title: 'Worker chat' }; tabs.push(tab); return { tabs: [tab] }; } },
+    storage: { session: { set: async () => {} } }, scripting: {},
+  };
+  globalThis.fetch = async (input, init) => {
+    const route = new URL(input).pathname; routes.push(route);
+    const submitted = JSON.parse(init.body);
+    return { ok: true, json: async () => submitted.tabs.map(tab => ({ id: tab.id, conversationId: null, openingId })) };
+  };
+  try {
+    await ensureTarget({ address: 'http://127.0.0.1', key: 'test-key', browserId }, targetUrl, { bind: false });
+    assert.deepEqual(routes, [wire.routes.tabs], 'the host admits the worker only after it verifies the exact reported tab');
+    assert.equal(createdWindow.url, targetUrl);
+    assert.equal(createdWindow.focused, false, 'the worker chat opens in the same Chrome profile without stealing focus');
+  } finally {
+    if (previousChrome === undefined) delete globalThis.chrome; else globalThis.chrome = previousChrome;
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('Chrome companion reuses an existing conversation tab but gives a worker opening its own tab', async () => {
+  const previousChrome = globalThis.chrome, previousFetch = globalThis.fetch;
+  const openingId = crypto.randomUUID(), existingConversation = crypto.randomUUID();
+  const parentUrl = `${CHATGPT_ORIGIN}/c/${conversationId}`, conversationTarget = `${CHATGPT_ORIGIN}/c/${existingConversation}`;
+  const openingTarget = `${CHATGPT_ORIGIN}/#${OPENING_FRAGMENT_KEY}=${openingId}`;
+  const tabMap = tab => ({ id: tab.id,
+    conversationId: tab.url.match(/\/c\/([a-f0-9-]+)/i)?.[1] ?? null,
+    openingId: new URLSearchParams(new URL(tab.url).hash.slice(1)).get(OPENING_FRAGMENT_KEY),
+    homeTab: new URL(tab.url).pathname === '/' });
+  try {
+    let tab = { id: 17, url: parentUrl, title: 'ChatGPT', active: true }, tabs = [tab], createdWindows = 0, bound = null;
+    globalThis.chrome = {
+      tabs: {
+        query: async options => options.active ? tabs.filter(item => item.active) : tabs.slice(),
+        update: async (id, change) => { const item = tabs.find(row => row.id === id); item.url = change.url; return item; },
+        get: async id => tabs.find(row => row.id === id),
+      },
+      windows: { create: async options => { createdWindows++; const child = { id: 18, url: options.url, title: 'Worker', active: false }; tabs.push(child); return { tabs: [child] }; } },
+      storage: { session: { set: async () => {} } }, scripting: {},
+    };
+    globalThis.fetch = async (input, init) => {
+      const route = new URL(input).pathname;
+      if (route === wire.routes.tabs) return { ok: true, json: async () => JSON.parse(init.body).tabs.map(tabMap) };
+      bound = JSON.parse(init.body); return { ok: true, json: async () => ({ binding: bound }) };
+    };
+
+    await ensureTarget({ address: 'http://127.0.0.1', key: 'test-key', browserId, targetUrl: null, targetTabId: null }, conversationTarget);
+    assert.equal(createdWindows, 0, 'an already open conversation tab is reused');
+    assert.equal(tab.url, conversationTarget);
+    assert.equal(bound.conversationId, existingConversation);
+
+    tab = { id: 17, url: parentUrl, title: 'ChatGPT', active: true }; tabs = [tab]; createdWindows = 0; bound = null;
+    await ensureTarget({ address: 'http://127.0.0.1', key: 'test-key', browserId, targetUrl: null, targetTabId: null }, openingTarget);
+    assert.equal(createdWindows, 1, 'a worker opening gets its own new ChatGPT tab');
+    assert.equal(tab.url, parentUrl, 'the parent conversation tab is never reused or navigated');
+    assert.equal(bound.openingId, openingId);
+    assert.equal(bound.tabId, 18);
+  } finally {
+    if (previousChrome === undefined) delete globalThis.chrome; else globalThis.chrome = previousChrome;
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('browser runtime can hold a parent Send while one exact worker binding replies', async () => {
+  const parent = { leaseId: 'shared-native-gateway', epoch: 'parent-epoch', browserId, tabId: 1, conversationId, threadId: config.threadId, workspacePath: workspace };
+  const child = { ...parent, epoch: 'worker-epoch', tabId: 4, conversationId: otherConversation };
+  let selected = parent;
+  const bridge = { view: () => ({ binding: selected, status: 'ready' }), enqueue: async input => ({ id: input.id }) };
+  const store = { get: async () => null, list: async () => [], isStopped: async () => false };
+  const delivery = { enqueue: async input => ({ id: input.id }) };
+  const runtime = new ChatGptRuntime({ bridge, delivery, store });
+  let parentQueued, workerQueued;
+  const parentReady = new Promise(resolve => { parentQueued = resolve; });
+  const workerReady = new Promise(resolve => { workerQueued = resolve; });
+  const parentSend = runtime.send({ threadId: config.threadId, text: 'parent prompt', onQueued: parentQueued });
+  await parentReady;
+  selected = child;
+  const workerSend = runtime.send({ threadId: config.threadId, text: 'worker prompt', onQueued: workerQueued });
+  await workerReady;
+  assert.equal(runtime.pending.size, 2, 'only duplicate sends on the same exact conversation are refused');
+  runtime.deliveryEvent({ type: 'completed', operationId: [...runtime.pending.keys()][1], binding: child, completion: { text: 'worker answer' } });
+  assert.equal((await workerSend).text, 'worker answer');
+  selected = parent;
+  runtime.deliveryEvent({ type: 'completed', operationId: [...runtime.pending.keys()][0], binding: parent, completion: { text: 'parent answer' } });
+  assert.equal((await parentSend).text, 'parent answer');
+  assert.equal(runtime.pending.size, 0);
+});
+
 test('actual HTTP command authorization spends its durable Send once and exact observed receipts settle it', async () => {
   const store = new BrowserOperationStore({ directory: path.join(workspace, crypto.randomUUID()) });
   const delivery = new BrowserDelivery({ store });
@@ -459,9 +684,16 @@ test('only the actual extension popup can control pairing; web/content-script me
   assert.equal(trustedPopup({ ...sender, url: `https://chatgpt.com/c/${conversationId}` }, runtime), false);
   const manifest = JSON.parse(fs.readFileSync(new URL('../../desktop/chatgpt-companion/manifest.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest, companionManifest);
-  assert.equal(manifest.permissions.includes('debugger'), false);
+  assert.equal(manifest.permissions.includes('debugger'), true);
   assert.equal(manifest.permissions.includes('cookies'), false);
-  assert.equal(manifest.content_scripts, undefined);
+  assert.deepEqual(manifest.content_scripts[0], { matches: ['http://*/*', 'https://*/*'], js: ['browser-helper/content.js'], all_frames: true });
+  assert.ok(manifest.host_permissions.includes('https://*/*'));
+  assert.equal(manifest.background.service_worker, 'extension-background.mjs');
+  const extensionRoot = new URL('../../desktop/chatgpt-companion/', import.meta.url);
+  for (const file of ['extension-background.mjs', 'browser-helper/background.mjs', 'browser-helper/popup-controls.mjs', 'browser-helper/content.js'])
+    assert.equal(fs.existsSync(new URL(file, extensionRoot)), true, `unified extension includes ${file}`);
+  assert.match(fs.readFileSync(new URL('extension-background.mjs', extensionRoot), 'utf8'), /browser-helper\/background\.mjs/);
+  assert.equal(fs.existsSync(new URL('../../desktop/browser-helper/manifest.json', import.meta.url)), false, 'the source helper is not a second installable extension');
 });
 
 test('extension reads exactly the selected tab and discards navigation during the read', async () => {

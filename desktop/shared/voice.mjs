@@ -1,6 +1,7 @@
 /** Public desktop voice protocol. Audio and credentials stay in the main process. */
 import { VOICE_FINAL_STATES, VOICE_TASK_LIMIT, VOICE_BARGE_GUARD_MS, VOICE_REPORT_ACTIONS } from '../../src/automation/voice-task-policy.mjs';
 export { VOICE_BARGE_GUARD_MS };
+export { DEFAULT_DESKTOP_VOICE_PROVIDER, VOICE_COMPATIBLE_PROVIDER, DESKTOP_VOICE_PROVIDERS } from '../../src/core/voice-providers.mjs';
 export const VOICE_EVENT = 'voice-state';
 export const VOICE_API_REQUIRED_MESSAGE = 'Voice needs an API-backed conversation. Choose a model in Settings first.'; // Shared setup guard for status, session start and direct engine calls.
 export const VOICE_ACTIONS = Object.freeze({ status: 'voiceStatus', snapshot: 'voiceSnapshot', start: 'voiceStart', end: 'voiceEnd',

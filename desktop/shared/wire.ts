@@ -11,6 +11,7 @@ export type Teammate = {
 
 export type Model = { id: string; name?: string; vendor?: string; context?: number; tools?: boolean };
 export type DesktopSkill = { name: string; description: string; suggestedTools: string; body: string; enabled: boolean };
+export type DesktopSkillError = { name: string; error: string };
 export type AssistantTask = { id: string; ownerId: string; goal: string; status: string; updatedAt: number; reply: string; error: string | null;
   steps: { id: string; tool: string; phase: string; result: string; mutation: boolean }[];
   checklist: { id: string; content: string; status: string }[] };
@@ -23,7 +24,8 @@ export type AssistantToday = { at: number; timeZone: string; unfinished: Assista
   externalSources: { status: string; notice: string } };
 export type PersonalMemory = { id: string; text: string; kind: string; always: boolean; updatedAt: string; confidence: number; source: unknown; conflictsWith: string[] };
 export type DesktopPreferences = {
-  hasSarvamKey?: boolean; hasBasetenKey?: boolean; micDevice?: string; voiceOutputDevice?: string;
+  hasSarvamKey?: boolean; hasBasetenKey?: boolean; hasVoiceApiKey?: boolean; micDevice?: string; voiceOutputDevice?: string;
+  voiceProvider?: string; voiceApiBase?: string; voiceModel?: string;
   secretScrubbing?: boolean; secretWarningSeen?: boolean;
   providerNotice?: string | null;
   provider: string; model: string; customApiBase: string; appearance: 'graphite' | 'mono' | 'slate';
@@ -35,10 +37,10 @@ export type DesktopPreferences = {
   hasCustomApiKey: boolean; hasGroqKey: boolean; hasKiloKey: boolean; hasComposioKey: boolean;
   hasImageApiKey: boolean; hasUnsplashAccessKey: boolean; hasPixabayApiKey: boolean;
 };
-export type DesktopSettingsUpdate = Partial<Pick<DesktopPreferences, 'provider' | 'model' | 'customApiBase' | 'appearance' | 'contextWindow' | 'maxTokens' | 'contextCompaction' | 'imageApiBase' | 'imageModel' | 'username' | 'timeZone' | 'profileSetupDone' | 'voiceWakeWord' | 'voiceStopWord' | 'voiceIdleMs' | 'voiceStandbyMs' | 'voiceFollowUpMs'>> & {
+export type DesktopSettingsUpdate = Partial<Pick<DesktopPreferences, 'provider' | 'model' | 'customApiBase' | 'appearance' | 'contextWindow' | 'maxTokens' | 'contextCompaction' | 'imageApiBase' | 'imageModel' | 'username' | 'timeZone' | 'profileSetupDone' | 'voiceProvider' | 'voiceApiBase' | 'voiceModel' | 'voiceWakeWord' | 'voiceStopWord' | 'voiceIdleMs' | 'voiceStandbyMs' | 'voiceFollowUpMs'>> & {
   secretScrubbing?: boolean; secretWarningSeen?: boolean;
   customApiKey?: string; groqApiKey?: string; kiloApiKey?: string; composioApiKey?: string;
-  sarvamApiKey?: string; basetenApiKey?: string; micDevice?: string; voiceOutputDevice?: string;
+  sarvamApiKey?: string; basetenApiKey?: string; voiceApiKey?: string; micDevice?: string; voiceOutputDevice?: string;
   imageApiKey?: string; unsplashAccessKey?: string; pixabayApiKey?: string;
 };
 export type DesktopSettingsResult = {

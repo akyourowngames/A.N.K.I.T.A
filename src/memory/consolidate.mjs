@@ -9,9 +9,19 @@ import { writeTextFile } from '../../tools/shared/_shared.mjs';
 import { run as remember } from '../../tools/personal/remember.mjs';
 import { run as projectMemory } from '../../tools/project/project-memory.mjs';
 import { LOCK_STALE_MS } from './file-lock.mjs';
+import { hashMemoryText, normalizeMemoryText } from './memory-identity.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
-const normal = value => value.trim().toLocaleLowerCase();
+const normal = normalizeMemoryText;
+
+function forgottenBeforeEntry(data, text, entryAt) {
+  const timestamp = Date.parse(entryAt || '');
+  if (!Number.isFinite(timestamp)) return false;
+  const legacyCutoff = Date.parse(data.forgottenBefore || '');
+  if (Number.isFinite(legacyCutoff) && timestamp <= legacyCutoff) return true;
+  const fingerprint = hashMemoryText(text);
+  return (data.forgottenHashes || []).some(row => row.hash === fingerprint && timestamp <= Date.parse(row.forgottenAt));
+}
 
 function readIndex(file) {
   try {
@@ -123,7 +133,7 @@ export class MemoryConsolidator {
       embeddingCacheDir: this.embeddingCacheDir, embeddingFetch: this.embeddingFetch };
     for (const item of entry.plan.personal) {
       const s = new ProfileStore(this.profileFile).load();
-      if (s.data.forgottenBefore && Date.parse(entry.at) <= Date.parse(s.data.forgottenBefore)) continue;
+      if (forgottenBeforeEntry(s.data, item.text, entry.at)) continue;
       const existing = item.id ? s.facts.find(f => f.id === item.id) : s.facts.find(f => normal(f.text) === normal(item.text));
       if (existing && normal(existing.text) === normal(item.text)) continue;
       // A user correction after this conversation must win over older history.

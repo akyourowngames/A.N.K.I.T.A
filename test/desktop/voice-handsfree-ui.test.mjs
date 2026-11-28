@@ -96,3 +96,29 @@ test('saved off values render off and an untouched panel writes nothing', async 
   assert.deepEqual(await page.evaluate(() => window.savedPatches), []);
   assert.deepEqual(errors, []);
 });
+
+test('the request service can switch to an OpenAI-compatible endpoint and saves it privately', async t => {
+  const { page, errors } = await openPreview(t);
+  assert.equal(await page.locator('#voice-brain-provider').inputValue(), 'baseten', 'Baseten is the default planner');
+  assert.equal(await page.locator('#voice-baseten').isVisible(), true, 'the Baseten key field follows its provider');
+  await page.locator('#voice-brain-provider').selectOption('custom');
+  assert.equal(await page.locator('#voice-baseten').count(), 0, 'unrelated credentials leave the screen');
+  await page.locator('#voice-brain-base').fill('https://voice.example/v1');
+  await page.locator('#voice-brain-model').fill('voice-model');
+  await page.locator('#voice-brain-key').fill('voice-secret');
+  await page.getByRole('button', { name: 'Save voice settings' }).click();
+  await page.getByText('Voice settings saved.').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.savedPatches), [{
+    voiceProvider: 'custom', voiceApiBase: 'https://voice.example/v1', voiceModel: 'voice-model', voiceApiKey: 'voice-secret',
+  }]);
+  assert.deepEqual(errors, []);
+});
+
+test('an OpenAI-compatible service will not save without a URL and model', async t => {
+  const { page, errors } = await openPreview(t);
+  await page.locator('#voice-brain-provider').selectOption('custom');
+  await page.getByRole('button', { name: 'Save voice settings' }).click();
+  await page.getByText('Enter the service URL and model', { exact: false }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.savedPatches), []);
+  assert.deepEqual(errors, []);
+});

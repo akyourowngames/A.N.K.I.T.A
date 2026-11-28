@@ -57,7 +57,7 @@ function WorkspaceImage({ src, alt, threadId }: { src?: string; alt?: string; th
       .then(result => { if (active) setDataUrl(result.dataUrl); })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [localPath, threadId]);
+  }, [localPath, threadId, src]);
 
   if (!src) return null;
   if (localPath) {
@@ -65,7 +65,11 @@ function WorkspaceImage({ src, alt, threadId }: { src?: string; alt?: string; th
     if (!dataUrl) return <span className="markdown-image-loading">Loading image…</span>;
     return <img className="markdown-workspace-image" src={dataUrl} alt={alt || 'Workspace image'} loading="lazy" />;
   }
-  return <img src={defaultUrlTransform(src)} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" />;
+  if (failed) return <span className="markdown-image-unavailable">
+    Image could not be loaded{alt ? `: ${alt}` : ''}.
+    {/^https?:/i.test(src) && <> <a href={src} onClick={event => { event.preventDefault(); void window.ankita.openExternal(src); }}>Open image</a></>}
+  </span>;
+  return <img src={defaultUrlTransform(src)} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
 export function Message({ message, teammate, threadId, streaming, onOpenBrowserPlugins, jobs, onEditJob, subagents, onOpenSubagent, hideSubagents = false }: { message: ChatMessage; teammate: Teammate; threadId: string; streaming: boolean; onOpenBrowserPlugins?: () => void; jobs?: Routine[]; onEditJob?: (id: string) => void; subagents?: Record<string, SubagentActivity>; onOpenSubagent?: (key: string) => void; hideSubagents?: boolean }) {
@@ -100,13 +104,13 @@ export function Message({ message, teammate, threadId, streaming, onOpenBrowserP
   return <AssistantMessage message={message} teammate={teammate} threadId={threadId} streaming={streaming} />;
 }
 
-// Reducers retain unchanged message objects. A token in the active reply must
-// not re-parse Markdown/images/reasoning in every completed reply above it.
+// Memoization keeps marker cleanup and Markdown work on only the active reply;
+// completed replies above it retain their existing rendered component.
 const AssistantMessage = memo(function AssistantMessage({ message, teammate, threadId, streaming }: {
   message: Exclude<ChatMessage, {role: 'tool'}>; teammate: Teammate; threadId: string; streaming: boolean;
 }) {
   const thinking = Boolean(message.reasoning?.trim()) && streaming && !message.content;
-  const displayedContent = streaming ? message.content : formatAssistantMarkdown(message.content);
+  const displayedContent = formatAssistantMarkdown(message.content);
   return <div className="message assistant-message">
     <TeammateAvatar id={teammate.id} color={teammate.color} className="message-avatar" />
     <div className="assistant-content">

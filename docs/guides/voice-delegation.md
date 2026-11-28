@@ -15,7 +15,8 @@ floating companion. **Open conversation** returns to that session's owner.
 - Selecting another conversation ends voice. Existing permission prompts still
   require an answer and take priority over the island's voice view.
 
-Open **Settings → Voice** for Sarvam/Baseten keys and discovered audio devices.
+Open **Settings → Voice** for the speech key, the request service (Baseten or an
+OpenAI-compatible endpoint) and discovered audio devices.
 On Windows, select **Speakers**, save, then use **Test speakers** to hear a short
 real Sarvam reply. The test uses the same saved output routing as voice, without
 starting a planner or job. A successful player exit does not establish audibility;
@@ -350,6 +351,27 @@ voice mode with a message; they do not silently select a non-Meta planner.
 If a key was exposed in chat, rotate it in the provider dashboard and replace it
 locally. Never paste it into a conversation.
 
+### Any OpenAI-compatible planner
+
+Voice can use any service that accepts OpenAI-style chat requests. In the app,
+open **Settings → Voice → Voice connections**, choose **OpenAI-compatible**, then
+enter the service URL (include `/v1`), the model, and a key. A local service may
+need no key. The typed-chat provider and its credentials are untouched.
+
+The same choice is available from the terminal:
+
+```dotenv
+VOICE_PROVIDER=custom
+VOICE_API_BASE=https://your-service.example/v1
+VOICE_API_KEY=...
+VOICE_MODEL=your-chat-model
+```
+
+`VOICE_API_KEY` is read only for this voice connection. A missing URL or model
+stops voice mode with a clear message instead of silently choosing another
+service. Save these in **Settings → Voice** to end the active voice session first,
+because the planner connection is fixed for that session.
+
 ### Modal DeepSeek planner (opt-in, not faster today)
 
 The same voice-only slot can point at a self-hosted Modal deployment:
@@ -470,6 +492,8 @@ Times measured on this machine, per call: speech out **0.8–1.5 s**, text back
 | `Sarvam STT 403: key rejected` | Key deleted, rotated or wrong | New key in `.env` |
 | `Sarvam STT 429` | More than 60 requests a minute | Wait a moment; it retries once on its own |
 | `VOICE_PROVIDER=baseten needs BASETEN_API_KEY` | Missing planner key | Save the key locally, then enter voice mode again |
+| `The OpenAI-compatible voice service needs a base URL.` | The custom planner has no endpoint | Enter the service URL, including `/v1`, in Settings → Voice |
+| `The OpenAI-compatible voice service needs a model name.` | The custom planner has no model | Enter the chat model name in Settings → Voice |
 | `403: API error 403` | Planner rejected the key/model route | Check the key and pinned model; the failed request stays saved |
 | `The model hit its output limit ...` | A generated answer or file did not fit the allowance | Restart after this update; default `BASETEN_MAX_TOKENS` is now 4096. If explicitly set smaller, increase it before retrying |
 | Voice task is `cancelled` | Work was stopped | Read its partial steps before retrying |

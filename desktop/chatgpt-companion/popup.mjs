@@ -1,13 +1,14 @@
 import { SIGN_IN_COOKIE_PERMISSION } from './sign-in.mjs';
 import { wire } from './wire.mjs';
+import { initBrowserControls } from './browser-helper/popup-controls.mjs';
 
 const byId = id => document.getElementById(id);
 const status = byId('status'), selector = byId('tabs');
 const PAIRING_REQUIRED_STATUS = 'pairing-required'; // Wire state before a paired browser connection; also used after a failed local read.
 const UNPAIRED_STATUSES = new Set([PAIRING_REQUIRED_STATUS, 'disconnected', 'setup-required']); // Wire states without an active selected browser connection.
 const NETWORK_ERROR = /failed to fetch|fetch failed|networkerror|connection.*(?:refused|closed)|receiving end does not exist/i; // Browser/extension transport failures, presented as a recovery step.
-const EMPTY_OPTION = 'No ChatGPT conversation found';
-const EMPTY_MESSAGE = 'Open a saved ChatGPT conversation in this Chrome profile, then refresh here. A blank new-chat page cannot be selected.';
+const EMPTY_OPTION = 'No ChatGPT tab found';
+const EMPTY_MESSAGE = 'Open ChatGPT in this Chrome profile. ANKITA can use the active chat or start a new one.';
 const SIGN_IN_EMPTY_MESSAGE = 'Open your signed-in ChatGPT tab in this Chrome profile, then refresh here.';
 const CONNECTION_TITLES = Object.freeze({ ready: 'Connected to ANKITA', observing: 'Reading your chat', 'select-tab': 'Choose a ChatGPT chat',
   'page-unavailable': 'Check your ChatGPT chat', blocked: 'ChatGPT needs attention' }); // Display copy only; status values still come from the host.
@@ -32,6 +33,7 @@ function updateControls() {
   const selected = currentView?.tabs?.find(tab => String(tab.id) === selector.value);
   byId('sign-in-transfer').disabled = busy || !signInOffer || !selected;
   byId('bind').hidden = selected?.signInTab === true || selected?.bound === true && currentView?.status === wire.readyStatus;
+  byId('bind').textContent = selected?.homeTab ? 'Use this new chat' : 'Use this chat';
 }
 function paint(view) {
   currentView = view;
@@ -46,7 +48,7 @@ function paint(view) {
   const preferred = tabs.find(tab => String(tab.id) === selectedTabId) ?? tabs.find(tab => tab.bound) ?? tabs[0];
   const options = tabs.map(tab => {
     const option = document.createElement('option'); option.value = String(tab.id);
-    option.textContent = tab.title || (tab.conversationId || tab.signInTab ? 'ChatGPT' : 'New ANKITA chat');
+    option.textContent = tab.title || (tab.homeTab ? 'New ChatGPT chat' : tab.conversationId || tab.signInTab ? 'ChatGPT chat' : 'ChatGPT');
     option.selected = tab.id === preferred?.id; return option;
   });
   if (!options.length) { const option = document.createElement('option'); option.value = ''; option.textContent = EMPTY_OPTION; options.push(option); }
@@ -106,3 +108,4 @@ byId('sign-in-transfer').addEventListener('click', () => {
 void perform(async () => {});
 const refreshTimer = setInterval(() => { if (!busy) void refresh(); }, wire.pollMs);
 window.addEventListener('unload', () => { readVersion++; clearInterval(refreshTimer); }, { once: true });
+initBrowserControls();

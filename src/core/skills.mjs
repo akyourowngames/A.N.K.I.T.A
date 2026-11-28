@@ -70,16 +70,24 @@ export function reloadSkills() {
 }
 
 export function loadSkills(dir) {
+  return loadSkillCatalog(dir).skills;
+}
+
+/** Invalid entries stay visible to settings and the skill reader instead of disappearing. */
+export function loadSkillCatalog(dir) {
   if (dir === undefined) {
     let installed = [];
     try { installed = registeredSkillRoots(); }
     catch (error) { console.error(`Skipping custom skill roots: ${error.message}`); }
-    const catalog = new Map();
+    const catalog = new Map(), errors = [];
     // Bundled skills win name collisions; the first registered custom root wins thereafter.
     for (const root of new Set([skillsDir(), ...installed])) {
-      for (const skill of loadSkills(root)) if (!catalog.has(skill.name)) catalog.set(skill.name, skill);
+      const loaded = loadSkillCatalog(root);
+      for (const skill of loaded.skills) if (!catalog.has(skill.name)) catalog.set(skill.name, skill);
+      errors.push(...loaded.errors);
     }
-    return [...catalog.values()].sort((left, right) => left.name.localeCompare(right.name));
+    return { skills: [...catalog.values()].sort((left, right) => left.name.localeCompare(right.name)),
+      errors: errors.filter(item => !catalog.has(item.name)) };
   }
   let entries;
   try {
@@ -87,7 +95,7 @@ export function loadSkills(dir) {
       .filter(entry => entry.isDirectory())
       .sort((a, b) => a.name.localeCompare(b.name));
   } catch {
-    return [];
+    return { skills: [], errors: [] };
   }
 
   const files = entries.map(entry => {
@@ -105,9 +113,9 @@ export function loadSkills(dir) {
   const root = path.resolve(dir);
   const key = JSON.stringify(files.map(({ name, stamp }) => [name, stamp]));
   const previous = cache.get(root);
-  if (previous?.key === key) return previous.skills;
+  if (previous?.key === key) return { skills: previous.skills, errors: previous.errors ?? [] };
 
-  const skills = [];
+  const skills = [], errors = [];
   for (const { name, file, manifest, stamp } of files) {
     if (stamp === 'missing') continue;
     const started = startupProfile.now();
@@ -115,6 +123,7 @@ export function loadSkills(dir) {
     try {
       const parsed = parseSkillFile(fs.readFileSync(file, 'utf8'), name);
       if (parsed.error) {
+        errors.push({ name, path: file, error: parsed.error });
         console.error(`Skipping skill ${name}: ${parsed.error}`);
         continue;
       }
@@ -123,11 +132,17 @@ export function loadSkills(dir) {
       skills.push({ ...parsed, palette, path: file });
       status = 'ready';
     } catch (error) {
+      errors.push({ name, path: file, error: error.message });
       console.error(`Skipping skill ${name}: ${error.message}`);
     } finally { startupProfile.finish('skill', name, started, status); }
   }
-  cache.set(root, { key, skills });
-  return skills;
+  cache.set(root, { key, skills, errors });
+  return { skills, errors };
+}
+
+export function skillLoadFailure(catalog, requested) {
+  const failure = catalog?.errors?.find(item => item.name === requested);
+  return failure ? `Error: skill "${requested}" could not be loaded: ${failure.error}. Fix its SKILL.md frontmatter and body, or reinstall it.` : '';
 }
 
 const automaticBlock = skill => `Automatically loaded skill: ${skill.name}\n${skill.body}`;

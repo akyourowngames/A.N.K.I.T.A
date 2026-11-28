@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CHATGPT_BROWSER_PROVIDER } from '../shared/chatgpt-browser.mjs';
-import { VOICE_DEVICE_CHARS } from '../shared/voice.mjs';
+import { VOICE_DEVICE_CHARS, DESKTOP_VOICE_PROVIDERS, DEFAULT_DESKTOP_VOICE_PROVIDER } from '../shared/voice.mjs';
 
 const COMPATIBLE_PROVIDER = 'custom'; // Existing OpenAI-compatible route for a saved provider from a newer build.
 const MODAL_PROVIDER = 'modal'; // Third-party OpenAI-compatible route added on ankita while this branch was open.
@@ -14,7 +14,7 @@ const appearances = new Set(['graphite', 'mono', 'slate']);
 const keys = new Set(['provider', 'model', 'customApiBase', 'customApiKey', 'groqApiKey', 'kiloApiKey', 'composioApiKey', 'appearance', 'contextWindow', 'maxTokens', 'contextCompaction', 'imageApiBase', 'imageApiKey', 'imageModel', 'unsplashAccessKey', 'pixabayApiKey', 'username', 'timeZone', 'profileSetupDone', 'disabledSkills', 'startAtLogin', 'trayNoticeSeen',
   'voiceWakeWord', 'voiceStopWord', 'voiceIdleMs', 'voiceStandbyMs', 'voiceFollowUpMs']);
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
-export const VOICE_SETTINGS_KEYS = Object.freeze(['sarvamApiKey', 'basetenApiKey', 'micDevice', 'voiceOutputDevice']); // Private API keys and discovered audio-device preferences.
+export const VOICE_SETTINGS_KEYS = Object.freeze(['sarvamApiKey', 'basetenApiKey', 'voiceProvider', 'voiceApiBase', 'voiceApiKey', 'voiceModel', 'micDevice', 'voiceOutputDevice']); // Private API keys, the voice planner connection, and discovered audio-device preferences.
 for (const key of VOICE_SETTINGS_KEYS) keys.add(key);
 // Behaviour toggles are safe to change mid-session: they carry no device or
 // credential, so saving them must not force the user to end voice first.
@@ -64,6 +64,12 @@ function validatePatch(patch) {
       clean.appearance = value;
     } else if (key === 'customApiBase') {
       clean.customApiBase = normalizeApiBase(value);
+    } else if (key === 'voiceApiBase') {
+      clean.voiceApiBase = normalizeApiBase(value);
+    } else if (key === 'voiceProvider') {
+      // Ignore a provider this build does not know, so a settings file written
+      // by a newer build cannot lock the window out of saving the rest.
+      if (DESKTOP_VOICE_PROVIDERS.includes(value)) clean.voiceProvider = value;
     } else if (key === 'imageApiBase') {
       clean.imageApiBase = normalizeApiBase(value);
     } else if (key === 'contextWindow' || key === 'maxTokens') {
@@ -101,7 +107,7 @@ function validatePatch(patch) {
       clean[key] = [...new Set(value)];
     } else {
       if (typeof value !== 'string') throw new Error(`Invalid ${key} value`);
-      const limit = key === 'micDevice' || key === 'voiceOutputDevice' ? VOICE_DEVICE_CHARS : key === 'model' || key === 'imageModel' ? 200 : 4096;
+      const limit = key === 'micDevice' || key === 'voiceOutputDevice' ? VOICE_DEVICE_CHARS : key === 'model' || key === 'imageModel' || key === 'voiceModel' ? 200 : 4096;
       const text = value.trim();
       if (text.length > limit) throw new Error(`${key} is too long`);
       clean[key] = text;
@@ -241,6 +247,10 @@ export class DesktopSettingsStore {
       hasComposioKey: Boolean(own(this.data, 'composioApiKey') ? this.data.composioApiKey : config.composioApiKey),
       hasSarvamKey: Boolean(own(this.data, 'sarvamApiKey') ? this.data.sarvamApiKey : config.sarvamApiKey),
       hasBasetenKey: Boolean(own(this.data, 'basetenApiKey') ? this.data.basetenApiKey : config.basetenApiKey),
+      voiceProvider: own(this.data, 'voiceProvider') ? this.data.voiceProvider : config.voiceProvider || DEFAULT_DESKTOP_VOICE_PROVIDER,
+      voiceApiBase: own(this.data, 'voiceApiBase') ? this.data.voiceApiBase : config.voiceApiBase || '',
+      voiceModel: own(this.data, 'voiceModel') ? this.data.voiceModel : config.voiceModel || '',
+      hasVoiceApiKey: Boolean(own(this.data, 'voiceApiKey') ? this.data.voiceApiKey : config.voiceApiKey),
       micDevice: own(this.data, 'micDevice') ? this.data.micDevice : config.micDevice || '',
       voiceOutputDevice: own(this.data, 'voiceOutputDevice') ? this.data.voiceOutputDevice : config.voiceOutputDevice || '',
     };

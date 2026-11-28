@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DesktopPreferences, DesktopSettingsResult, DesktopSettingsUpdate } from '../../../../shared/wire';
 import type { VoiceState, VoiceStatus } from '../../../../shared/voice.mjs';
-import { VOICE_ACTIONS, VOICE_EVENT } from '../../../../shared/voice.mjs';
+import { VOICE_ACTIONS, VOICE_EVENT, DEFAULT_DESKTOP_VOICE_PROVIDER, VOICE_COMPATIBLE_PROVIDER, DESKTOP_VOICE_PROVIDERS } from '../../../../shared/voice.mjs';
 import { cleanErrorMessage } from '../../../../shared/error-notices.mjs';
 import { Icon } from '../Icons';
 import './voice.css';
@@ -18,6 +18,11 @@ const toStandbyMs = (minutes: string) => Math.round(Number(minutes) * 60000);
 
 export function VoiceSettings({ preferences, onSaved }: { preferences: DesktopPreferences; onSaved: (result: DesktopSettingsResult) => void }) {
   const [sarvam, setSarvam] = useState(''), [baseten, setBaseten] = useState('');
+  // The request service: Baseten by default, or the owner's own OpenAI-compatible endpoint.
+  const [brainProvider, setBrainProvider] = useState(preferences.voiceProvider || DEFAULT_DESKTOP_VOICE_PROVIDER);
+  const [brainBase, setBrainBase] = useState(preferences.voiceApiBase || '');
+  const [brainModel, setBrainModel] = useState(preferences.voiceModel || '');
+  const [brainKey, setBrainKey] = useState('');
   const [mic, setMic] = useState(preferences.micDevice || '');
   const [output, setOutput] = useState(preferences.voiceOutputDevice || '');
   // Hands-free behaviour: plain settings, editable even while a session is live.
@@ -40,7 +45,11 @@ export function VoiceSettings({ preferences, onSaved }: { preferences: DesktopPr
     || toIdleMs(idleSec) !== (preferences.voiceIdleMs || DEFAULT_IDLE_MS)
     || toStandbyMs(standbyMin) !== (preferences.voiceStandbyMs || DEFAULT_STANDBY_MS)
     || toIdleMs(followUpSec) !== (preferences.voiceFollowUpMs ?? DEFAULT_FOLLOW_UP_MS);
-  const dirty = Boolean(handsFreeDirty || sarvam.trim() || baseten.trim() || mic !== (preferences.micDevice || '') || output !== (preferences.voiceOutputDevice || ''));
+  const customBrain = brainProvider === VOICE_COMPATIBLE_PROVIDER;
+  const brainDirty = brainProvider !== (preferences.voiceProvider || DEFAULT_DESKTOP_VOICE_PROVIDER)
+    || (customBrain && (brainBase.trim() !== (preferences.voiceApiBase || '') || brainModel.trim() !== (preferences.voiceModel || '')))
+    || Boolean(brainKey.trim());
+  const dirty = Boolean(handsFreeDirty || sarvam.trim() || (!customBrain && baseten.trim()) || brainDirty || mic !== (preferences.micDevice || '') || output !== (preferences.voiceOutputDevice || ''));
   const refresh = async () => {
     setRefreshing(true); setError('');
     try { acceptStatus(await window.ankita.invoke<VoiceStatus>(VOICE_ACTIONS.status, { refresh: true })); }
@@ -60,7 +69,13 @@ export function VoiceSettings({ preferences, onSaved }: { preferences: DesktopPr
   const save = async () => {
     const patch: DesktopSettingsUpdate = {};
     if (sarvam.trim()) patch.sarvamApiKey = sarvam.trim();
-    if (baseten.trim()) patch.basetenApiKey = baseten.trim();
+    if (brainProvider !== (preferences.voiceProvider || DEFAULT_DESKTOP_VOICE_PROVIDER)) patch.voiceProvider = brainProvider;
+    if (brainProvider === DEFAULT_DESKTOP_VOICE_PROVIDER && baseten.trim()) patch.basetenApiKey = baseten.trim();
+    if (customBrain) {
+      if (brainBase.trim() !== (preferences.voiceApiBase || '')) patch.voiceApiBase = brainBase.trim();
+      if (brainModel.trim() !== (preferences.voiceModel || '')) patch.voiceModel = brainModel.trim();
+      if (brainKey.trim()) patch.voiceApiKey = brainKey.trim();
+    }
     if (mic !== (preferences.micDevice || '')) patch.micDevice = mic;
     if (output !== (preferences.voiceOutputDevice || '')) patch.voiceOutputDevice = output;
     // Only changed behaviour keys are sent, so untouched values keep their defaults.
@@ -69,10 +84,17 @@ export function VoiceSettings({ preferences, onSaved }: { preferences: DesktopPr
     if (toIdleMs(idleSec) !== (preferences.voiceIdleMs || DEFAULT_IDLE_MS)) patch.voiceIdleMs = toIdleMs(idleSec);
     if (toStandbyMs(standbyMin) !== (preferences.voiceStandbyMs || DEFAULT_STANDBY_MS)) patch.voiceStandbyMs = toStandbyMs(standbyMin);
     if (toIdleMs(followUpSec) !== (preferences.voiceFollowUpMs ?? DEFAULT_FOLLOW_UP_MS)) patch.voiceFollowUpMs = toIdleMs(followUpSec);
+    if (customBrain && (!brainBase.trim() || !brainModel.trim())) {
+      setError('Enter the service URL and model for the OpenAI-compatible voice service.');
+      return;
+    }
     setBusy(true); setError(''); setNotice('');
     try {
       const result = await window.ankita.invoke<DesktopSettingsResult>('saveDesktopSettings', patch);
-      onSaved(result); setSarvam(''); setBaseten(''); await refresh(); setNotice('Voice settings saved.');
+      onSaved(result); setSarvam(''); setBaseten(''); setBrainKey('');
+      if (result.preferences.voiceProvider) setBrainProvider(result.preferences.voiceProvider);
+      setBrainBase(result.preferences.voiceApiBase || ''); setBrainModel(result.preferences.voiceModel || '');
+      await refresh(); setNotice('Voice settings saved.');
     } catch (cause) { setError(cleanErrorMessage(cause)); }
     finally { setBusy(false); }
   };
@@ -126,9 +148,21 @@ export function VoiceSettings({ preferences, onSaved }: { preferences: DesktopPr
       <p className="settings-help">In standby, speech is checked for the wake word by the speech service; anything without it is discarded.</p>
     </section>
     <section className="settings-panel" aria-labelledby="voice-connections-title">
-      <div className="settings-section-lead"><span className="settings-section-symbol"><Icon name="key" size={18} /></span><div><h2 id="voice-connections-title">Voice connections</h2><p>Sarvam for speech. Meta through Baseten for requests.</p></div></div>
+      <div className="settings-section-lead"><span className="settings-section-symbol"><Icon name="key" size={18} /></span><div><h2 id="voice-connections-title">Voice connections</h2><p>Sarvam listens and speaks. Choose who plans your requests.</p></div></div>
       <div className="settings-field"><div className="settings-field-heading"><label htmlFor="voice-sarvam">Sarvam API key</label>{preferences.hasSarvamKey && <span className="settings-saved">Saved</span>}</div><input id="voice-sarvam" type="password" autoComplete="new-password" disabled={locked} value={sarvam} onChange={event => setSarvam(event.target.value)} placeholder={preferences.hasSarvamKey ? 'Enter a new key to replace it' : 'Enter your Sarvam key'} /><small>Listens to your voice and speaks replies.</small></div>
-      <div className="settings-field"><div className="settings-field-heading"><label htmlFor="voice-baseten">Baseten API key</label>{preferences.hasBasetenKey && <span className="settings-saved">Saved</span>}</div><input id="voice-baseten" type="password" autoComplete="new-password" disabled={locked} value={baseten} onChange={event => setBaseten(event.target.value)} placeholder={preferences.hasBasetenKey ? 'Enter a new key to replace it' : 'Enter your Baseten key'} /><small>Plans and carries out your voice requests.</small></div>
+      <div className="settings-field"><label htmlFor="voice-brain-provider">Request service</label>
+        <select id="voice-brain-provider" className="settings-select" value={brainProvider} disabled={locked} onChange={event => { setBrainProvider(event.target.value); setNotice(''); }}>
+          <option value={DEFAULT_DESKTOP_VOICE_PROVIDER}>Baseten (Meta)</option>
+          <option value={VOICE_COMPATIBLE_PROVIDER}>OpenAI-compatible</option>
+          {!DESKTOP_VOICE_PROVIDERS.includes(brainProvider) && <option value={brainProvider}>{brainProvider}</option>}
+        </select>
+        <small>Baseten is ready with a Baseten key. OpenAI-compatible works with any service that accepts OpenAI-style chat requests, including a local one.</small></div>
+      {!customBrain && <div className="settings-field"><div className="settings-field-heading"><label htmlFor="voice-baseten">Baseten API key</label>{preferences.hasBasetenKey && <span className="settings-saved">Saved</span>}</div><input id="voice-baseten" type="password" autoComplete="new-password" disabled={locked} value={baseten} onChange={event => setBaseten(event.target.value)} placeholder={preferences.hasBasetenKey ? 'Enter a new key to replace it' : 'Enter your Baseten key'} /><small>Plans and carries out your voice requests.</small></div>}
+      {customBrain && <>
+        <div className="settings-field"><label htmlFor="voice-brain-base">Service URL</label><input id="voice-brain-base" spellCheck={false} autoComplete="off" disabled={locked} value={brainBase} onChange={event => { setBrainBase(event.target.value); setNotice(''); }} placeholder="Paste the service URL, including the version path" /><small>Include the version path, such as <code>/v1</code>.</small></div>
+        <div className="settings-field"><div className="settings-field-heading"><label htmlFor="voice-brain-key">API key</label>{preferences.hasVoiceApiKey && <span className="settings-saved">Saved</span>}</div><input id="voice-brain-key" type="password" autoComplete="new-password" disabled={locked} value={brainKey} onChange={event => { setBrainKey(event.target.value); setNotice(''); }} placeholder={preferences.hasVoiceApiKey ? 'Enter a new key to replace it' : 'Enter the service key'} /><small>Optional for a local service that needs no key.</small></div>
+        <div className="settings-field"><label htmlFor="voice-brain-model">Model</label><input id="voice-brain-model" spellCheck={false} autoComplete="off" disabled={locked} value={brainModel} onChange={event => { setBrainModel(event.target.value); setNotice(''); }} placeholder="Enter the chat model name" /><small>Any chat model this service offers, used only for voice requests.</small></div>
+      </>}
     </section>
     <div className="settings-savebar"><span>Saved privately on this device</span><button type="button" className="settings-primary" disabled={busy || testing || !dirty} onClick={() => void save()}>{busy ? 'Saving…' : 'Save voice settings'}</button></div>
     <p className={`voice-settings-feedback ${error || issues.length ? 'is-error' : ''}`} role="status" aria-live="polite">{feedback || (status?.ready ? 'Voice is ready.' : 'Checking your setup…')}</p>

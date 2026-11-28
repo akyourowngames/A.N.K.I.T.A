@@ -13,9 +13,8 @@ files:
   - package.json
   - desktop/electron/**/*
   - desktop/shared/**/*
-  # Main-process modules import companion runtime modules directly. The same
-  # companion also ships in extraResources because Chrome extensions cannot load
-  # from an ASAR; both copies are generated from this one source tree.
+  # Main-process modules import companion runtime modules directly. The complete
+  # unified ChatGPT/browser extension also ships as ordinary files outside ASAR.
   - desktop/chatgpt-companion/**/*
   - desktop/browser-helper/**/*
   - desktop/phone-client/**/*
@@ -44,9 +43,6 @@ extraResources:
   - from: desktop/native-tunnel
     to: native-tunnel
     filter: ['**/*']
-  - from: desktop/browser-helper
-    to: browser-helper
-    filter: ['**/*', '!**/*.d.mts']
 # Node-mode children load this self-contained bridge from real files, without
 # npm/npx, ASAR loader support, or a runtime package download.
 asarUnpack:

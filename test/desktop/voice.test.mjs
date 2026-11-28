@@ -811,3 +811,13 @@ test('speech ignored in standby produces a hint instead of silence', async t => 
   await until(() => /Say .*Ankita.* first/.test(h.voice.snapshot().update || ''));
   assert.equal(h.calls.length, 0, 'the hint replaces nothing: the request is still dropped');
 });
+
+test('voice starts with the configured OpenAI-compatible planner and never borrows the chat key', async t => {
+  const h = harness(t);
+  Object.assign(h.config, { voiceProvider: 'custom', voiceApiBase: 'https://voice.invalid/v1', voiceApiKey: 'voice-key',
+    voiceModel: 'voice-model', apiBase: 'https://chat.invalid/v1', apiKey: 'chat-key' });
+  await h.voice.start({ threadId: 'owner' });
+  assert.equal(h.voice.current.brain.client.baseUrl, 'https://voice.invalid/v1');
+  assert.equal(h.voice.current.brain.client.apiKey, 'voice-key');
+  assert.equal(h.voice.current.brain.model, 'voice-model');
+});

@@ -1,5 +1,6 @@
 export const SUBAGENT_TOOL = 'delegate_task';
 export const SUBAGENT_CONTROL_TOOL = 'subagent_control';
+export const SUBAGENT_SEND_ACTION = 'send';
 export const SUBAGENT_PARENT_TARGET = 'parent';
 // Shared direction labels keep terminal and desktop message receipts consistent.
 export const SUBAGENT_MESSAGE_LABELS = Object.freeze({ toChild: 'Parent to agent', toParent: 'Agent to parent' });

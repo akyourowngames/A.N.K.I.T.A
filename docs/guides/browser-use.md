@@ -6,10 +6,11 @@ Ankita can open and interact with real web pages. The browser tool is loaded on 
 
 In **Plugins → By Ankita team → Chrome local**, select **Browser companion**.
 Open the extension folder, then use your browser's Extensions page to load that
-folder with **Developer mode → Load unpacked**. Open **ANKITA Browser Companion**
-from the toolbar. Create a setup code in Ankita, copy it, and paste it into the
-companion. This is a one-time control grant; an older page-capture pairing does
-not automatically gain browser control.
+folder with **Developer mode → Load unpacked**. This is the same **ANKITA
+ChatGPT Companion** folder used for My Chrome. Open its popup, expand **Browser
+control and page capture**, then paste a setup code from ANKITA. This is a
+one-time control grant; an older page-capture pairing does not automatically
+gain browser control.
 
 After pairing, desktop and browser restarts reuse the saved grant. Either app
 can open first. The desktop remembers the local port and the extension remembers

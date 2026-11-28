@@ -7,11 +7,36 @@ import { StatusPill, type StatusTone } from './StatusPill';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 
 const statusLabels: Record<string, string> = { ready: 'Connected', observing: 'Reading your chat', 'pairing-required': 'Waiting for Chrome',
-  'select-tab': 'Opening your chat', 'page-unavailable': 'Check the ChatGPT window', disconnected: 'Disconnected', 'setup-required': 'Ready to connect', blocked: 'Check ChatGPT' };
+  'select-tab': 'Choose a ChatGPT chat', 'page-unavailable': 'Check the ChatGPT window', disconnected: 'Disconnected', 'setup-required': 'Ready to connect', blocked: 'Check ChatGPT' };
 const nativeTones: Record<string, StatusTone> = { connected: 'live', connecting: 'busy', 'authorization-required': 'warn' };
+type ChatChoice = { value: string; label: string; kind: 'tab' | 'chat'; tabId?: number; conversationId: string; bound: boolean };
+function chatChoices(state: ChatGptConnectionState): ChatChoice[] {
+  const tabs = (state.tabs ?? []).filter(tab => !tab.homeTab && tab.conversationId);
+  const tabByChat = new Map(tabs.map(tab => [tab.conversationId!, tab]));
+  const choices: ChatChoice[] = [], seen = new Set<string>();
+  for (const tab of tabs) {
+    const conversationId = tab.conversationId!;
+    if (seen.has(conversationId)) continue;
+    seen.add(conversationId);
+    choices.push({ value: `tab:${tab.id}`, label: tab.title || conversationId, kind: 'tab', tabId: tab.id, conversationId,
+      bound: Boolean(tab.bound) || state.conversationId === conversationId });
+  }
+  for (const chat of state.chats ?? []) {
+    if (seen.has(chat.id)) continue;
+    seen.add(chat.id);
+    choices.push({ value: `chat:${chat.id}`, label: chat.title || chat.id, kind: 'chat', conversationId: chat.id,
+      bound: state.conversationId === chat.id || Boolean(tabByChat.get(chat.id)?.bound) });
+  }
+  if (state.conversationId && !seen.has(state.conversationId)) {
+    choices.unshift({ value: `current:${state.conversationId}`, label: 'Current ChatGPT chat', kind: 'chat', conversationId: state.conversationId, bound: true });
+  }
+  return choices;
+}
 export function ChatGptConnection({ teammates, enabled, initialThreadId }: { teammates: Teammate[]; enabled: boolean; initialThreadId?: string | null }) {
   const [state, setState] = useState<ChatGptConnectionState>({ status: 'setup-required', selectedModel: null });
   const [threadId, setThreadId] = useState(initialThreadId ?? teammates[0]?.id ?? '');
+  const [chatTabId, setChatTabId] = useState('');
+  const [chatsLoaded, setChatsLoaded] = useState(false);
   const [mode, setMode] = useState<string>(CHATGPT_BROWSER_MODES.builtin);
   const [setup, setSetup] = useState<ChatGptSetupResult | null>(null);
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState('');
@@ -25,19 +50,32 @@ export function ChatGptConnection({ teammates, enabled, initialThreadId }: { tea
     const off = window.ankita.onEvent(event => { if (event.type === CHATGPT_CONNECTION_CHANGED) setState(event.state); });
     return () => { active = false; off(); };
   }, [enabled]);
+  useEffect(() => {
+    const choices = chatChoices(state);
+    setChatTabId(current => choices.some(choice => choice.value === current) ? current : choices.find(choice => choice.bound)?.value ?? choices[0]?.value ?? '');
+  }, [state.mode, state.tabs, state.chats, state.conversationId]);
+  useEffect(() => {
+    if (chatsLoaded || !enabled || state.mode === CHATGPT_BROWSER_MODES.legacy) return;
+    if (!['ready', 'select-tab', 'observing'].includes(state.status)) return;
+    setChatsLoaded(true);
+    void window.ankita.invoke<ChatGptConnectionState>(CHATGPT_CONNECTION_ACTIONS.listChats).then(setState).catch(() => {});
+  }, [chatsLoaded, enabled, state.mode, state.status]);
   const perform = async (action: () => Promise<void>) => {
     setBusy(true); setNotice(''); try { await action(); } catch (error) { setNotice(cleanErrorMessage(error)); } finally { setBusy(false); }
   };
   const connect = () => perform(async () => {
     const result = await window.ankita.invoke<ChatGptSetupResult>(CHATGPT_CONNECTION_ACTIONS.start, { threadId, mode });
-    setSetup(result); setState(result.state);
+    setSetup(result); setState(result.state); setChatsLoaded(false);
   });
   const ready = state.status === 'ready';
   const selectedReady = ready && state.mode === mode && state.threadId === threadId;
   const pending = chatgptHasPendingReply(state);
+  const chatChoicesList = chatChoices(state);
+  const selectedChat = chatChoicesList.find(choice => choice.value === chatTabId);
   const connectionTone: StatusTone = pending ? 'warn' : selectedReady ? 'live' : state.status === 'blocked' || state.status === 'page-unavailable' ? 'error' : ready ? 'warn' : ['observing', 'pairing-required', 'select-tab'].includes(state.status) ? 'busy' : 'idle';
   const choice = CHATGPT_BROWSER_CHOICES.find(item => item.id === mode)!;
   const appNames = { ...Object.fromEntries(CHATGPT_NATIVE_SURFACES.map(surface => [surface.id, surface.name])), ...nativePreferences.appNames };
+  const nativeAppNameMismatch = Boolean(state.observedNativeAppName && state.observedNativeAppName !== appNames.core);
   const saveApps = () => perform(async () => {
     setNativePreferences(await window.ankita.invoke<ChatGptNativePreferences>(CHATGPT_CONNECTION_ACTIONS.nativeSaveApps, { appNames, autoMention: nativePreferences.autoMention !== false }));
     setNotice(nativePreferences.autoMention !== false ? 'App names saved. Connected apps will be included in your messages.' : 'App names saved. Automatic app tags are off.');
@@ -66,6 +104,31 @@ export function ChatGptConnection({ teammates, enabled, initialThreadId }: { tea
           <li><strong>Choose your saved chat</strong><p>Click Connect companion, choose the conversation, then Observe this tab. Keep that ChatGPT tab open.</p></li>
         </ol>}
       </div>}
+      {mode !== CHATGPT_BROWSER_MODES.legacy && <div className="chatgpt-chat-picker" role="group" aria-label="Choose a ChatGPT chat">
+        <label className="settings-field">ChatGPT chat<select aria-label="ChatGPT chat" className="settings-select" value={chatTabId}
+          disabled={busy || pending || chatChoicesList.length === 0} onChange={event => setChatTabId(event.target.value)}>
+          {chatChoicesList.length === 0 ? <option value="">{mode === CHATGPT_BROWSER_MODES.chrome ? 'Load ChatGPT chats' : 'Open the ChatGPT window first'}</option> : chatChoicesList.map(choice => <option key={choice.value} value={choice.value}>
+            {choice.label}{choice.kind === 'tab' ? ' · open' : ''}{choice.bound ? ' · selected' : ''}
+          </option>)}
+        </select></label>
+        <button type="button" className="settings-secondary" disabled={busy || pending || !selectedChat || selectedChat.bound}
+          title={pending ? 'Finish or stop the current reply before switching chats' : undefined}
+          onClick={() => void perform(async () => {
+            if (!selectedChat) return;
+            const next = selectedChat.kind === 'tab'
+              ? await window.ankita.invoke<ChatGptConnectionState>(CHATGPT_CONNECTION_ACTIONS.bind, { tabId: Number(selectedChat.tabId) })
+              : await window.ankita.invoke<ChatGptConnectionState>(CHATGPT_CONNECTION_ACTIONS.openChat, { conversationId: selectedChat.conversationId });
+            setState(next);
+          })}>
+          {selectedChat?.bound ? 'This chat is selected' : 'Use this chat'}
+        </button>
+        <button type="button" className="settings-secondary" disabled={busy || pending}
+          onClick={() => void perform(async () => { setState(await window.ankita.invoke<ChatGptConnectionState>(CHATGPT_CONNECTION_ACTIONS.listChats)); })}>
+          Refresh chats
+        </button>
+        {chatChoicesList.length === 0 && <p className="chatgpt-chat-empty" role="status">Open ChatGPT, expand its sidebar, then click Refresh chats. Existing conversations will appear here; a blank home is not selected automatically.</p>}
+        {pending && <p className="chatgpt-chat-empty" role="status">Finish or stop the current reply before switching chats.</p>}
+      </div>}
       {state.threadId && <div className="chatgpt-session-actions">
         <button className="settings-secondary" disabled={busy} onClick={() => void perform(async () => { await window.ankita.invoke(CHATGPT_CONNECTION_ACTIONS.show); })}>Show ChatGPT</button>
         <button className="chatgpt-danger-link" disabled={busy} type="button" onClick={() => void perform(async () => {
@@ -73,7 +136,13 @@ export function ChatGptConnection({ teammates, enabled, initialThreadId }: { tea
         })}>Disconnect browser</button>
       </div>}
       {notice && <p className="chatgpt-connection-notice" role="status">{notice}</p>}
-      {ready && state.mode !== CHATGPT_BROWSER_MODES.builtin && state.nativeAppTagsReady === false && nativePreferences.autoMention !== false && state.nativeTools?.some(native => native.configured) && <div className="chatgpt-native-warning" role="status"><Icon name="alert" size={16} /><p>{CHATGPT_COMPANION_UPDATE_MESSAGE}</p><button type="button" className="settings-secondary" disabled={busy} onClick={() => void perform(async () => { await window.ankita.invoke(CHATGPT_CONNECTION_ACTIONS.folder); })}>Open updated companion folder</button></div>}
+      {state.appTagNotice && <p className="chatgpt-connection-notice" role="status">{state.appTagNotice}</p>}
+      {nativeAppNameMismatch && state.mode !== CHATGPT_BROWSER_MODES.builtin && nativePreferences.autoMention !== false && state.nativeTools?.some(native => native.configured) && <div className="chatgpt-native-warning" role="status"><Icon name="alert" size={16} /><p>ChatGPT calls this app “{state.observedNativeAppName}”. ANKITA can use that installed name instead of “{appNames.core}”.</p><button type="button" className="settings-secondary" disabled={busy} onClick={() => void perform(async () => {
+        const next = { ...appNames, core: state.observedNativeAppName! };
+        setNativePreferences(await window.ankita.invoke<ChatGptNativePreferences>(CHATGPT_CONNECTION_ACTIONS.nativeSaveApps, { appNames: next, autoMention: nativePreferences.autoMention !== false }));
+        setNotice(`ANKITA will tag “${state.observedNativeAppName}” in your messages.`);
+      })}>Use this app name</button></div>}
+      {ready && state.mode !== CHATGPT_BROWSER_MODES.builtin && !nativeAppNameMismatch && state.nativeAppTagsReady === false && nativePreferences.autoMention !== false && state.nativeTools?.some(native => native.configured) && <div className="chatgpt-native-warning" role="status"><Icon name="alert" size={16} /><p>{CHATGPT_COMPANION_UPDATE_MESSAGE}</p><button type="button" className="settings-secondary" disabled={busy} onClick={() => void perform(async () => { await window.ankita.invoke(CHATGPT_CONNECTION_ACTIONS.folder); })}>Open companion folder</button></div>}
       {state.blockedReason && <p className="chatgpt-connection-notice" role="status">{state.blockedReason === BROWSER_TRANSPORT_NOTICE ? 'ChatGPT’s connection paused. ANKITA is still checking the same reply; your message will not be sent twice.' : 'Open ChatGPT and check its notice. Then read the saved reply here.'}</p>}
       {state.remoteStop && state.remoteStop !== 'confirmed' && <p className="chatgpt-connection-notice" role="status">Local actions have stopped. Waiting for your selected ChatGPT chat to confirm Stop. Keep that tab open.</p>}
       {state.recoveryIssue && <p className="chatgpt-connection-notice" role="status">Open ChatGPT again and finish signing in. In Chrome, check that the updated ANKITA companion is enabled.</p>}
@@ -90,7 +159,7 @@ export function ChatGptConnection({ teammates, enabled, initialThreadId }: { tea
       </details>}
       {ready && <details className="chatgpt-native-setup">
         <summary><Icon name="plug" size={18} /><span>Let ChatGPT use ANKITA’s tools</span><small>Optional</small></summary>
-        <p>Connect each tool group you want ChatGPT to use. Create a dedicated OpenAI tunnel, then install its MCP app in ChatGPT. Use a restricted key with Tunnels Read and Use.</p>
+        <p>Connect one ANKITA Core app for all admitted tools. Actions still follow your workspace, approval and computer pointer rules. Create a dedicated OpenAI tunnel, then install its MCP app in ChatGPT with a restricted key.</p>
         <div className="chatgpt-native-links">
           <a href={CHATGPT_NATIVE_SETUP_LINKS.tunnels} target="_blank" rel="noreferrer">Open tunnels ↗</a>
           <a href={CHATGPT_NATIVE_SETUP_LINKS.keys} target="_blank" rel="noreferrer">Open API keys ↗</a>
@@ -113,7 +182,7 @@ export function ChatGptConnection({ teammates, enabled, initialThreadId }: { tea
               onChange={event => setNativePreferences(value => ({ ...value, tunnels: { ...value.tunnels, [surface.id]: event.target.value } }))} /></label>
             <label className="settings-field">Restricted tunnel key<input className="settings-input" type="password" disabled={busy || connected} value={keys[surface.id] ?? ''} autoComplete="new-password"
               placeholder={native?.hasSavedKey ? 'Saved securely on this device' : 'Paste your restricted key'} onChange={event => setKeys(value => ({ ...value, [surface.id]: event.target.value }))} /></label>
-            <small>Key entry stays in settings and is saved with your device’s secure storage. In ChatGPT, create an MCP app named {appNames[surface.id]}, select this tunnel and choose No authentication.</small>
+            <small>Key entry stays in settings and is saved with your device’s secure storage. In ChatGPT, create an MCP app named {appNames[surface.id]}, select this tunnel and choose No authentication. The app can use every tool ANKITA admits for this teammate and workspace.</small>
             <button className={connected ? 'settings-secondary' : 'settings-primary'} disabled={busy || (!connected && !native?.available)} title={!connected && !native?.available ? 'Check the missing connection files above first.' : undefined} type="button" onClick={() => void perform(async () => {
               if (connected) setState(await window.ankita.invoke<ChatGptConnectionState>(CHATGPT_CONNECTION_ACTIONS.nativeStop, { surface: surface.id }));
               else {

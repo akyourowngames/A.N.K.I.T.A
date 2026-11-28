@@ -56,6 +56,7 @@ const backgroundScheduleSpec = foregroundScheduleSpec ? jobScheduleSpec(foregrou
 // until the budget is gone - observed live, which is what this exists to stop.
 // Override per install with MAX_TOOL_STEPS.
 export const MAX_TOOL_STEPS = 100;
+const PERSONAL_MEMORY_GUIDANCE = 'Call recall before personal recommendations or asking about interests/preferences. Use a clearly relevant saved preference in the answer; do not say it is unknown when memory contains it. If saved facts conflict, ask the user which is current.';
 import { ToolHost, TOOL_UI, MAX_TOOL_CALLS, MAX_WEB_SEARCHES_PER_TURN, MAX_REPEAT_CALLS } from './tool-host.mjs';
 export { MAX_TOOL_CALLS, MAX_WEB_SEARCHES_PER_TURN, MAX_REPEAT_CALLS } from './tool-host.mjs';
 // How many rounds may repeat one identical call (same tool, same arguments)
@@ -839,7 +840,7 @@ export class Agent {
       const stale = staleDays > 0 ? profile.facts.filter(f => isStale(f, { staleDays })).length : 0;
       const block = [profile.facts.length
         ? `Personal memory store: ${profile.facts.length} saved fact(s)${stale ? `, ${stale} stale` : ''}; only pins appear here. ` +
-          'Call recall before personal recommendations or asking about interests/preferences.'
+          PERSONAL_MEMORY_GUIDANCE
         : 'Personal memory store: no saved facts yet.', profile.promptBlock()].filter(Boolean).join('\n');
       this.profileCache = { file: profileFile, version, block };
       return block;

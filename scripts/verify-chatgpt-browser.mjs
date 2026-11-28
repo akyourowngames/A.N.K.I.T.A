@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { _electron, chromium } from 'playwright';
 import { DesktopSettingsStore } from '../desktop/electron/settings.mjs';
-import { CHATGPT_BROWSER_PROVIDER, CHATGPT_CONNECTION_ACTIONS } from '../desktop/shared/chatgpt-browser.mjs';
+import { CHATGPT_BROWSER_PROVIDER, CHATGPT_CONNECTION_ACTIONS, CHATGPT_NATIVE_SURFACES } from '../desktop/shared/chatgpt-browser.mjs';
 import { browserWire, ROUTES, COMPANION_VERSION } from '../services/chatgpt-bridge/config.mjs';
 import { readSelectedPage } from '../desktop/chatgpt-companion/content.mjs';
 import { executeBoundSend, executeBoundStop } from '../desktop/chatgpt-companion/commands.mjs';
@@ -40,6 +40,7 @@ try {
   let desktop = await application.firstWindow(); desktop.setDefaultTimeout(TIMEOUT_MS);
   const errors = []; desktop.on('pageerror', error => errors.push(error.message));
   await desktop.waitForFunction(() => Boolean(window.ankita));
+  await desktop.evaluate(() => { window.fixtureEvents = []; window.ankita.onEvent(event => window.fixtureEvents.push(event)); });
   const initialized = await desktop.evaluate(() => window.ankita.invoke('initialize'));
   assert.equal(initialized.settings.provider, CHATGPT_BROWSER_PROVIDER); assert.deepEqual(initialized.models, []);
   const owner = initialized.teammates[0]; assert.ok(owner);
@@ -97,9 +98,6 @@ try {
   };
   const poll = async () => (await fetch(local.origin + ROUTES.poll, { headers })).json();
   await observe(await poll());
-  await desktop.evaluate(() => {
-    window.fixtureEvents = []; window.ankita.onEvent(event => window.fixtureEvents.push(event));
-  });
   await desktop.evaluate(({ id, text }) => window.ankita.invoke('send', { id, text }), { id: owner.id, text: question });
   const chromeApi = { tabs: { get: async () => ({ url: page.url() }) }, scripting: { executeScript: async request =>
     [{ result: await page.evaluate(({ source, args }) => (0, eval)(`(${source})`)(...args), { source: request.func.toString(), args: request.args }) }] } };
@@ -140,6 +138,8 @@ try {
   assert.equal(transcript.at(-1).content, expected);
   assert.equal(transcript.filter(message => message.role === 'assistant' && message.content === expected).length, 1);
   const events = await desktop.evaluate(() => window.fixtureEvents);
+  const appErrors = events.filter(event => event.type === 'error');
+  assert.deepEqual(appErrors, [], 'the browser-provider round trip must not surface application errors');
   assert.equal(events.filter(event => event.type === 'turn-end').length, 1);
   assert.equal(events.some(event => event.type === 'usage'), false);
   assert.deepEqual(errors, []);
@@ -182,13 +182,13 @@ try {
   await desktop.getByRole('heading', { name: 'Your ChatGPT conversation' }).waitFor();
   await desktop.locator('.chatgpt-connection').scrollIntoViewIfNeeded();
   await desktop.getByText('Let ChatGPT use ANKITA’s tools', { exact: true }).click();
-  assert.equal(await desktop.locator('details.chatgpt-native-card:not([open])').count(), 3);
+  assert.equal(await desktop.locator('details.chatgpt-native-card:not([open])').count(), CHATGPT_NATIVE_SURFACES.length);
   await desktop.locator('.chatgpt-native-card').last().scrollIntoViewIfNeeded();
   assert.equal(await desktop.locator('.settings-scroll').evaluate(element => getComputedStyle(element).scrollbarWidth), 'none');
   const screenshot = path.join(ROOT, '.commandcode/chatgpt-connection-desktop.png'); await desktop.screenshot({ path: screenshot });
   console.log(JSON.stringify({ actualElectron: true, provider: CHATGPT_BROWSER_PROVIDER, apiCredentials: false,
     browser: 'isolated-native-DOM-fixture', sends: 1, firstUseTransportRecoveredWithoutRestart: transportPauseObserved, acceptedUserRead: true, finalReceiptRead: true, desktopReplyMatched: true,
-    savedHistoryMatched: true, turnEnds: 1, inventedUsage: false, rendererErrors: errors, hostedChatGpt: false,
+    savedHistoryMatched: true, turnEnds: 1, inventedUsage: false, rendererErrors: errors, appErrors, hostedChatGpt: false,
     packagedApplication: Boolean(packagedExecutable), attachmentAccepted: true, actualOsEncryptedPairing: true,
     samePairingRestored: true, crashResumeWithoutReplay: true, resumedReplyImportedOnce: true, nativeHelpersLaunchedOnRestart: 0,
     ownedStopClicks: 1, nativeStopConfirmed: true, userBrowserSurvived: true, lifecycleSends: 3,

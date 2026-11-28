@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { DesktopSkill } from '../../../shared/wire';
+import type { DesktopSkill, DesktopSkillError } from '../../../shared/wire';
 import { Icon } from './Icons';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 
 export function SkillsSection() {
   const [skills, setSkills] = useState<DesktopSkill[] | null>(null);
+  const [failures, setFailures] = useState<DesktopSkillError[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -15,6 +16,9 @@ export function SkillsSection() {
     let active = true;
     void window.ankita.invoke<DesktopSkill[]>('listSkills')
       .then(list => { if (active) setSkills(list); })
+      .catch(cause => { if (active) setError(cleanErrorMessage(cause)); });
+    void window.ankita.invoke<DesktopSkillError[]>('listSkillErrors')
+      .then(list => { if (active) setFailures(list); })
       .catch(cause => { if (active) setError(cleanErrorMessage(cause)); });
     return () => { active = false; };
   }, []);
@@ -49,6 +53,7 @@ export function SkillsSection() {
   return <>
     <div className="plugins-intro skills-intro"><div className="plugins-eyebrow"><span /> INSTALLED WORKFLOWS</div><h1>Make room for<br /><em>better habits.</em></h1><p>Skills give Ankita focused instructions for specific work. Choose which ones are available in your chats.</p></div>
     {error && <div className="plugins-alert" role="alert"><Icon name="alert" size={16} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss error"><Icon name="close" size={15} /></button></div>}
+    {failures.length > 0 && <div className="plugins-alert" role="alert"><Icon name="alert" size={16} /><span><strong>{failures.length === 1 ? '1 skill could not load.' : `${failures.length} skills could not load.`}</strong>{' '}{failures.map(item => `${item.name}: ${item.error}`).join(' · ')}{' '}Fix or reinstall the skill, then reopen this page.</span></div>}
     <div className="plugins-toolbar"><div className="plugins-tabs"><span className="skills-tab-label">Installed skills <small>{skills?.length || 0}</small></span></div><span className="plugins-connection live"><i />{enabledCount} enabled</span></div>
     {startup && <details className="skill-detail-instructions"><summary>Startup timings</summary><p>{startup}</p><button type="button" onClick={() => { void window.ankita.invoke<string>('getStartupProfile').then(setStartup).catch(cause => setError(cleanErrorMessage(cause))); }}>Refresh timings</button></details>}
     {skills === null && !error ? <div className="plugins-loading">Loading skills…</div> : skills?.length === 0 ? <div className="plugins-empty"><Icon name="file" size={22} /><h2>No skills installed</h2><p>Installed skills will appear here.</p></div> : <>

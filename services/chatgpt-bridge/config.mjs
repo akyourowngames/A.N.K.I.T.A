@@ -12,6 +12,8 @@ export const COMPANION_PACKAGE_VERSION = '0.1.0'; // Initial companion package v
 export const CHATGPT_ORIGIN = 'https://chatgpt.com';
 export const CHATGPT_MATCH = CHATGPT_ORIGIN + '/*';
 export const LOOPBACK_MATCH = `${LOCAL_HTTP_PROTOCOL}//${GATEWAY_HOST}/*`; // Chrome permissions have no port restriction; runtime accepts only paired address.
+export const BROWSER_PAGE_MATCHES = Object.freeze(['http://*/*', 'https://*/*']); // Browser control and explicit page drops need ordinary HTTP(S) tabs.
+export const BROWSER_PAGE_RESOURCES = Object.freeze(['browser-helper/content.mjs', 'browser-helper/context-extraction.mjs', 'browser-helper/protocol.mjs']); // Modules imported by the all-pages isolated content script.
 export const BRIDGE_HOST = GATEWAY_HOST;
 export const BRIDGE_PORT = EPHEMERAL_PORT;
 export const BRIDGE_DISCOVERY_PORTS = Object.freeze([39661, 39662, 39663, 39664, 39665]); // Loopback TCP candidates shared by explicit Chrome Connect and its installed companion.
@@ -20,7 +22,9 @@ export const CHATGPT_WINDOW_BOUNDS = Object.freeze({ width: 560, height: 760 });
 export const BRIDGE_MAX_BODY_BYTES = 256 * 1024; // Bytes/metadata observation; no arbitrary page text or screenshots.
 export const BRIDGE_SECRET_NAME = 'chatgpt-companion-pairing';
 export const COMPANION_POLL_MS = 2000; // Milliseconds/read-only refresh; serial reads avoid concurrent stale snapshots.
+export const COMPANION_ACTIVE_POLL_MS = 250; // Milliseconds while a Send/reply/Stop is live; matches CoS's active cadence without idle traffic.
 export const OBSERVATION_MAX_AGE_MS = 15000; // Milliseconds: stale account/model state cannot remain Ready.
+export const SEND_ACCEPT_TIMEOUT_MS = 45000; // Milliseconds: a dispatched message must produce a native user receipt or report uncertain instead of waiting forever.
 export const OWNER_WAIT_MS = 5000; // Milliseconds: native MCP may arrive just before browser provenance is observed.
 export const MAX_TABS = 50; // Tab metadata count; only ChatGPT routes, never browser-wide content.
 export const MAX_MODELS = 32; // Evaluated model/effort choices per selected account; not a fabricated catalog.
@@ -53,11 +57,15 @@ export const OBSERVATION_MESSAGES = Object.freeze({
   [OBSERVATION_REASONS.ambiguous]: 'Connected · the current model controls are ambiguous. Close extra model menus and Observe again.',
   [OBSERVATION_REASONS.error]: 'Connected · the page reader could not inspect this conversation.',
 }); // Human-readable explanations for safe diagnostic codes; no account/model availability is invented.
-export const ROUTES = Object.freeze({ hello: '/hello', provision: '/provision', signIn: '/sign-in', pair: '/pair', tabs: '/tabs', bind: '/bind', poll: '/poll', observe: '/observe', authorize: '/authorize', receipt: '/receipt', disconnect: '/disconnect', status: '/status' });
+export const ROUTES = Object.freeze({ hello: '/hello', provision: '/provision', signIn: '/sign-in', pair: '/pair', tabs: '/tabs', chats: '/chats', bind: '/bind', poll: '/poll', observe: '/observe', authorize: '/authorize', receipt: '/receipt', disconnect: '/disconnect', status: '/status' });
+export const CHAT_LIST_NONCE_FIELD = 'chatListNonce'; // Host poll field: ask the extension to report the visible ChatGPT sidebar chats.
+export const OPEN_CHAT_URL_FIELD = 'openChatUrl'; // Host poll field: navigate the selected tab to one exact existing ChatGPT conversation.
+export const MAX_CHAT_LIST = 100; // Sidebar rows/report; bounded visible titles, never private account history payloads.
 export const SESSION_STORAGE_KEY = 'ankitaCompanionSession'; // Extension memory-only key; no pairing secret written to profile storage.
 export const EXTENSION_ID_PATTERN = /^[a-p]{32}$/; // Chrome's generated extension ID format.
 export const CONVERSATION_PATTERN = /(?:^|\/)c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?:\/|$)/i; // Durable ChatGPT conversation route, including projects/custom GPTs.
 export const OPENING_FRAGMENT_KEY = 'ankita-opening'; // Opaque host-owned blank-page marker, never a server conversation ID or pairing credential.
+export const WORKER_TARGET_FIELD = 'workerTargetUrl'; // Authenticated poll field: asks the paired extension to open one registered worker chat.
 export function openingFromUrl(value) {
   try { const url = new URL(value), id = new URLSearchParams(url.hash.slice(1)).get(OPENING_FRAGMENT_KEY);
     return url.origin === CHATGPT_ORIGIN && url.pathname === '/' && id && id.length <= MAX_ID_CHARS ? id : null;
@@ -78,9 +86,11 @@ export function conversationFromUrl(value) {
   try { const url = new URL(value); return url.origin === CHATGPT_ORIGIN ? url.pathname.match(CONVERSATION_PATTERN)?.[1] ?? null : null; }
   catch { return null; }
 }
-export const browserWire = Object.freeze({ version: COMPANION_VERSION, appId: BRIDGE_APP_ID, discoveryPorts: BRIDGE_DISCOVERY_PORTS, pollMs: COMPANION_POLL_MS, chatgptMatch: CHATGPT_MATCH, chromeSetupMessage: CHATGPT_CHROME_SETUP_MESSAGE,
+export const browserWire = Object.freeze({ version: COMPANION_VERSION, appId: BRIDGE_APP_ID, discoveryPorts: BRIDGE_DISCOVERY_PORTS, pollMs: COMPANION_POLL_MS, activePollMs: COMPANION_ACTIVE_POLL_MS, chatgptMatch: CHATGPT_MATCH, chromeSetupMessage: CHATGPT_CHROME_SETUP_MESSAGE,
   pageAdapterFiles: PAGE_ADAPTER_FILES, openingFragmentKey: OPENING_FRAGMENT_KEY, windowBounds: CHATGPT_WINDOW_BOUNDS, appResourcePattern: APP_RESOURCE_PATTERN.source,
+  workerTargetField: WORKER_TARGET_FIELD,
   chatgptOrigin: CHATGPT_ORIGIN, routes: ROUTES, storageKey: SESSION_STORAGE_KEY, maxTabs: MAX_TABS, maxRequests: MAX_REQUEST_IDS,
+  chatListNonceField: CHAT_LIST_NONCE_FIELD, openChatUrlField: OPEN_CHAT_URL_FIELD, maxChats: MAX_CHAT_LIST,
   maxModels: MAX_MODELS, maxIdChars: MAX_ID_CHARS, conversationPattern: CONVERSATION_PATTERN.source, readerGlobal: READER_GLOBAL,
   originsGlobal: ORIGINS_GLOBAL, observationMaxAgeMs: OBSERVATION_MAX_AGE_MS,
   deliveryGlobal: DELIVERY_GLOBAL, appMentionsGlobal: APP_MENTIONS_GLOBAL, maxOperationTextChars: MAX_OPERATION_TEXT_CHARS, maxFinalTextChars: MAX_FINAL_TEXT_CHARS,
@@ -95,5 +105,8 @@ export const browserWire = Object.freeze({ version: COMPANION_VERSION, appId: BR
   loopbackHost: BRIDGE_HOST, requestIdPattern: REQUEST_ID_PATTERN.source, localProtocol: LOCAL_HTTP_PROTOCOL, bearerPrefix: BEARER_PREFIX, jsonContentType: JSON_CONTENT_TYPE });
 export const companionManifest = Object.freeze({ manifest_version: 3, name: COMPANION_NAME, version: COMPANION_PACKAGE_VERSION,
   description: 'Connect one chosen ChatGPT conversation to ANKITA. Your account models and limits apply.',
-  permissions: ['tabs', 'scripting', 'storage', 'alarms'], optional_permissions: [SIGN_IN_COOKIE_PERMISSION], host_permissions: [CHATGPT_MATCH, LOOPBACK_MATCH],
-  background: { service_worker: 'background.mjs', type: 'module' }, action: { default_popup: 'popup.html' } });
+  permissions: ['tabs', 'scripting', 'storage', 'alarms', 'debugger'], optional_permissions: [SIGN_IN_COOKIE_PERMISSION],
+  host_permissions: [CHATGPT_MATCH, LOOPBACK_MATCH, ...BROWSER_PAGE_MATCHES],
+  content_scripts: [{ matches: BROWSER_PAGE_MATCHES, js: ['browser-helper/content.js'], all_frames: true }],
+  web_accessible_resources: [{ resources: BROWSER_PAGE_RESOURCES, matches: BROWSER_PAGE_MATCHES }],
+  background: { service_worker: 'extension-background.mjs', type: 'module' }, action: { default_popup: 'popup.html' } });

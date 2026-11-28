@@ -10,9 +10,12 @@ const files = new Map([
   ['/popup.html', ['popup.html', 'text/html']], ['/popup.css', ['popup.css', 'text/css']],
   ['/popup.mjs', ['popup.mjs', 'text/javascript']], ['/wire.mjs', ['wire.mjs', 'text/javascript']],
   ['/sign-in.mjs', ['sign-in.mjs', 'text/javascript']],
+  ['/browser-helper/popup-controls.mjs', ['browser-helper/popup-controls.mjs', 'text/javascript']],
+  ['/browser-helper/protocol.mjs', ['browser-helper/protocol.mjs', 'text/javascript']],
+  ['/browser-helper/control-protocol.mjs', ['browser-helper/control-protocol.mjs', 'text/javascript']],
 ]);
 
-test('connected popup explains a blank new chat and enables observation when an existing conversation appears', async () => {
+test('connected popup offers a new home chat and existing conversations without hiding a blank page', async () => {
   const server = http.createServer((request, response) => {
     const file = files.get(request.url);
     if (!file) { response.writeHead(404); response.end(); return; }
@@ -23,29 +26,44 @@ test('connected popup explains a blank new chat and enables observation when an 
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage();
+    const page = await browser.newPage(), errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.addInitScript(() => {
       // Chrome messaging is external to this ordinary test page; the real popup DOM/module runs unchanged.
       globalThis.companionFixtureView = { status: 'pairing-required', tabs: [] };
       globalThis.signInCalls = [];
       globalThis.chrome = { permissions: { request: async value => { globalThis.signInCalls.push({ permission: value }); return true; } }, runtime: { sendMessage: async message => {
+        if (message.type === 'ankita-browser-status') return { connected: false, paired: false, paused: false };
         if (message.type === 'sign-in-transfer') { globalThis.signInCalls.push({ message }); globalThis.companionFixtureView.signInOffer = null; return { value: { imported: true } }; }
         return { value: globalThis.companionFixtureView };
       } } };
     });
     await page.goto(`http://127.0.0.1:${server.address().port}/popup.html`);
-    await page.waitForFunction(() => document.getElementById('status').textContent !== 'Setup required');
+    await page.waitForFunction(() => !document.getElementById('status').textContent.startsWith('Finding ANKITA'), null, { timeout: 5000 })
+      .catch(error => { throw new Error(error.message + ' Popup errors: ' + errors.join(' | ')); });
     assert.match(await page.locator('#status').textContent(), /Settings.*Providers.*My Chrome.*Use my Chrome/i);
     assert.equal(await page.locator('#tabs').isVisible(),false,'connection setup should not show a dead conversation picker');
     assert.equal(await page.locator('#disconnect').isVisible(),false,'there is nothing to disconnect before setup');
     assert.equal(await page.locator('#tabs').isDisabled(),true);
     await page.evaluate(()=>{globalThis.companionFixtureView={status:'select-tab',tabs:[]};});
-    await page.waitForFunction(()=>document.getElementById('status').textContent.includes('saved ChatGPT'));
-    assert.match(await page.locator('#status').textContent(), /existing|saved/i);
+    await page.waitForFunction(()=>document.getElementById('status').textContent.includes('start a new one'));
+    assert.match(await page.locator('#status').textContent(), /active chat.*new one/i);
     assert.equal(await page.locator('#tabs option').count(), 1, 'empty lists need an explanatory option');
-    assert.match(await page.locator('#tabs option').textContent(), /conversation/i);
+    assert.match(await page.locator('#tabs option').textContent(), /ChatGPT tab/i);
     assert.equal(await page.locator('#tabs').isDisabled(), true);
     assert.equal(await page.locator('#bind').isDisabled(), true);
+    await page.evaluate(() => {
+      globalThis.companionFixtureView = { status: 'select-tab', tabs: [{ id: 3, title: 'ChatGPT', homeTab: true, conversationId: null, bound: false }] };
+    });
+    await page.waitForFunction(() => document.getElementById('tabs').value === '3');
+    assert.match(await page.locator('#tabs option').textContent(), /ChatGPT/);
+    assert.equal(await page.locator('#bind').textContent(), 'Use this new chat');
+    await page.evaluate(() => {
+      globalThis.companionFixtureView = { status: 'select-tab', tabs: [{ id: 4, title: 'Existing chat', conversationId: 'fixture-conversation', bound: false }] };
+    });
+    await page.waitForFunction(() => document.getElementById('tabs').value === '4');
+    assert.equal(await page.locator('#bind').textContent(), 'Use this chat');
     await page.evaluate(() => {
       globalThis.companionFixtureView = { status: 'select-tab', tabs: [{ id: 4, title: 'Existing chat', conversationId: 'fixture-conversation', bound: false }] };
     });
@@ -107,6 +125,7 @@ test('popup explains an unreachable app, recovers on demand and preserves a chos
   t.after(async()=>{await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
   const page=await browser.newPage({viewport:{width:360,height:600}}),errors=[];
   page.on('pageerror',error=>errors.push(error.message));
+  page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
   await page.addInitScript(()=>{
     window.popupCalls=[];window.statusReads=0;window.offline=true;
     window.popupView={status:'ready',modelMode:'current',selectedModel:null,tabs:[
@@ -121,7 +140,8 @@ test('popup explains an unreachable app, recovers on demand and preserves a chos
     }}};
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/popup.html`);
-  await page.waitForFunction(()=>document.getElementById('status').textContent!=='Setup required');
+  await page.waitForFunction(()=>!document.getElementById('status').textContent.startsWith('Finding ANKITA'),null,{timeout:5000})
+    .catch(error=>{throw new Error(error.message+' Popup errors: '+errors.join(' | '));});
   assert.doesNotMatch(await page.locator('#status').textContent(),/Failed to fetch/i,'a network error needs a next step, not a raw exception');
   assert.match(await page.locator('#status').textContent(),/Settings.*Providers.*My Chrome/i);
   assert.equal(await page.locator('#tabs').isVisible(),false);
@@ -152,4 +172,37 @@ test('popup explains an unreachable app, recovers on demand and preserves a chos
   await page.locator('.advanced > summary').click();
   if(process.env.ANKITA_UI_CAPTURE_DIR)await page.locator('main').screenshot({path:path.join(process.env.ANKITA_UI_CAPTURE_DIR,'popup-connected.png')});
   assert.deepEqual(errors,[]);
+});
+
+test('popup keeps its configured width when the host viewport is narrow', async t => {
+  const server = http.createServer((request, response) => {
+    const file = files.get(request.url);
+    if (!file) { response.writeHead(404); response.end(); return; }
+    response.writeHead(200, { 'Content-Type': file[1] });
+    response.end(fs.readFileSync(new URL(file[0], root)));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 40, height: 600 } });
+    await page.addInitScript(() => {
+      globalThis.chrome = { runtime: { sendMessage: async () => ({ value: { status: 'pairing-required', tabs: [] } }) } };
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/popup.html`);
+    const dimensions = await page.evaluate(() => ({
+      configuredWidth: getComputedStyle(document.documentElement).getPropertyValue('--popup-width').trim(),
+      rootMinimum: getComputedStyle(document.documentElement).minWidth,
+      bodyWidth: getComputedStyle(document.body).width,
+      bodyMinimum: getComputedStyle(document.body).minWidth,
+      documentWidth: document.documentElement.scrollWidth,
+    }));
+    assert.equal(dimensions.rootMinimum, dimensions.configuredWidth);
+    assert.equal(dimensions.bodyWidth, dimensions.configuredWidth);
+    assert.equal(dimensions.bodyMinimum, dimensions.configuredWidth);
+    assert.ok(dimensions.documentWidth >= Number.parseFloat(dimensions.configuredWidth));
+  } finally {
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+  }
 });

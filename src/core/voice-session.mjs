@@ -1,4 +1,5 @@
 import { CompatibleClient, resolveProvider, providerClientOptions } from './provider.mjs';
+import { VOICE_COMPATIBLE_PROVIDER } from './voice-providers.mjs';
 import { stripForSpeech } from '../channels/voice.mjs';
 import { modelContextWindow } from './model-capabilities.mjs';
 
@@ -50,6 +51,19 @@ export function createVoiceBrain(config, current = {}) {
   const contextWindowExplicit = Boolean(config.voiceContextWindow || config.contextWindowExplicit);
   if (!name) return config.voiceModel ? { client: current.client, model: config.voiceModel,
     contextWindow: config.voiceContextWindow || config.contextWindow, contextWindowExplicit, label: 'current provider' } : null;
+  // An owner-supplied OpenAI-compatible service keeps its own URL, key and model;
+  // nothing here may fall back to the typed-chat provider's credentials.
+  if (name === VOICE_COMPATIBLE_PROVIDER) {
+    const apiBase = String(config.voiceApiBase || '').trim();
+    const model = String(config.voiceModel || '').trim();
+    if (!apiBase) throw new Error('The OpenAI-compatible voice service needs a base URL.');
+    if (!model) throw new Error('The OpenAI-compatible voice service needs a model name.');
+    const contextWindow = config.voiceContextWindow || (config.contextWindowExplicit && config.contextWindow) || undefined;
+    return {
+      client: new CompatibleClient({ apiBase, apiKey: config.voiceApiKey || '', model, contextWindow }),
+      model, contextWindow, contextWindowExplicit, label: 'OpenAI-compatible',
+    };
+  }
   const selected = resolveProvider(name);
   if (!selected) throw new Error(`Unknown VOICE_PROVIDER "${name}".`);
   if (selected.name === 'copilot') {

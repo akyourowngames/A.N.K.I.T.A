@@ -3,13 +3,12 @@ import { PROFILE_FILE, PROJECTS_FILE, MEMORY_INDEX_FILE } from '../../src/core/c
 import { ProfileStore } from '../../src/memory/profile.mjs';
 import { ProjectStore } from '../../src/memory/projects.mjs';
 import { getEmbeddings } from '../../src/memory/embeddings.mjs';
-import { isStale } from '../../src/memory/memory-similarity.mjs';
+import { effectiveConfidence, isStale, MILLISECONDS_PER_DAY, tokens } from '../../src/memory/memory-similarity.mjs';
 
 export const name = 'recall';
 export const description = 'Consult saved context before personalized advice or questions about the user/past work. Searches facts, project memory and session summaries. Interpret candidates semantically; empty query browses. Paginate before claiming absence.';
 export const needsApproval = false;
-// Read-only for permission purposes. A successful recall also refreshes the
-// ageing timestamp, which is skipped when the calling context is read-only.
+// Read-only use writes only a separate usage sidecar; it never changes facts or their ageing signal.
 export const readOnly = true;
 export const parameters = { type: 'object', properties: {
   query: { type: 'string' }, project: { type: 'string', description: 'Project id/name, or personal; omit for all.' },
@@ -23,8 +22,12 @@ function collect(args, ctx) {
   const projects = personalOnly ? null : new ProjectStore(ctx.projectsFile || PROJECTS_FILE).load();
   const filter = args.project === 'personal' ? 'personal' : args.project ? projects.find(args.project)?.id : null;
   if (args.project && !filter) throw new Error('unknown project');
-  const rows = profile.facts.map(f => ({ type: 'personal', id: f.id, text: f.text, kind: f.kind, at: f.updatedAt, source: f.source,
-    confidence: f.confidence, conflictsWith: f.conflictsWith, stale: isStale(f, { staleDays: ctx.config?.memoryStaleDays }) }));
+  const rows = profile.facts.map(f => ({ type: 'personal', id: f.id, text: f.text, kind: f.kind, at: f.lastRecalledAt || f.updatedAt || f.createdAt,
+    lastRecalledAt: f.lastRecalledAt, lastReadOnlyRecalledAt: f.lastReadOnlyRecalledAt,
+    readOnlyRecallCount: f.readOnlyRecallCount, source: f.source,
+    confidence: f.confidence, effectiveConfidence: effectiveConfidence(f, { staleDays: ctx.config?.memoryStaleDays }),
+    always: f.always === true, conflictsWith: f.conflictsWith,
+    stale: isStale(f, { staleDays: ctx.config?.memoryStaleDays }) }));
   for (const p of projects?.projects || []) {
     for (const [field, type] of [['notes', 'note'], ['decisions', 'decision'], ['todos', 'todo']]) {
       for (const item of p[field] || []) rows.push({ ...item, type, projectId: p.id, project: p.name });
@@ -47,11 +50,11 @@ function visible(rows, args, config) {
 function withinForgetWindow(rows, args, config) {
   const days = Number(config.memoryForgetDays);
   if (args.includeStale || !Number.isFinite(days) || days <= 0) return rows;
-  const cutoff = Date.now() - days * 86400000;
+  const cutoff = Date.now() - days * MILLISECONDS_PER_DAY;
   return rows.filter(row => {
     if (row.type !== 'personal') return true;
     const at = Date.parse(row.at || '');
-    return !Number.isFinite(at) || at >= cutoff;
+    return row.always === true || !Number.isFinite(at) || at >= cutoff;
   });
 }
 
@@ -81,18 +84,41 @@ function withBudget(promise, ms) {
 }
 
 /** Rare terms outrank incidental words shared by many facts. Ranks candidates only. */
+function compareRecency(a, b) {
+  return String(b.at || '').localeCompare(String(a.at || ''));
+}
+
+function comparePersonalConfidence(a, b) {
+  return Number(b.effectiveConfidence || 0) - Number(a.effectiveConfidence || 0) || compareRecency(a, b);
+}
+
+/** Preserve cross-type ordering, then use confidence only among tied personal facts. */
+function sortByScore(rows) {
+  const ranked = rows.sort((a, b) => Number(Boolean(a.stale)) - Number(Boolean(b.stale)) || b.score - a.score || compareRecency(a, b));
+  for (let start = 0; start < ranked.length;) {
+    let end = start + 1;
+    while (end < ranked.length && Boolean(ranked[end].stale) === Boolean(ranked[start].stale) && ranked[end].score === ranked[start].score) end++;
+    const positions = [], personal = [];
+    for (let index = start; index < end; index++) {
+      if (ranked[index].type === 'personal') { positions.push(index); personal.push(ranked[index]); }
+    }
+    personal.sort(comparePersonalConfidence);
+    positions.forEach((position, index) => { ranked[position] = personal[index]; });
+    start = end;
+  }
+  return ranked;
+}
+
 function rankRows(rows, terms) {
   const documents = rows.map(r => `${r.text} ${r.project || ''} ${r.kind || ''}`.toLocaleLowerCase());
   const weights = terms.map(t => Math.log1p(rows.length / (1 + documents.filter(d => d.includes(t)).length)));
-  return rows
-    .map((r, i) => ({ ...r, score: terms.reduce((score, t, j) => score + (documents[i].includes(t) ? weights[j] : 0), 0) }))
-    .sort((a, b) => Number(Boolean(a.stale)) - Number(Boolean(b.stale)) || b.score - a.score || String(b.at || '').localeCompare(String(a.at || '')));
+  return sortByScore(rows.map((r, i) => ({ ...r, score: terms.reduce((score, t, j) => score + (documents[i].includes(t) ? weights[j] : 0), 0) })));
 }
 
 export async function run(args = {}, ctx = {}) {
   try {
     const scoped = withinForgetWindow(visible(collect(args, ctx), args, ctx.config), args, ctx.config || {});
-    const terms = [...new Set((String(args.query || '').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter(t => t.length > 2))];
+    const terms = [...tokens(args.query || '')].filter(term => term.length > 2);
     const ranked = rankRows(scoped, terms);
     const call = await rank(args, scoped, ranked, ctx, terms);
     // Recalls are the ageing signal, so they are recorded in one batched write,
@@ -104,12 +130,23 @@ export async function run(args = {}, ctx = {}) {
 
 /** Remember that these facts were useful, without a write per row. */
 function touchPersonal(candidates, ctx) {
-  // recall is advertised readOnly, and a read-only subagent must stay read-only:
-  // the ageing signal is bookkeeping, never worth violating that contract.
-  if (ctx.readOnly === true) return;
   try {
-    const ids = candidates.filter(row => row.type === 'personal').map(row => row.id);
-    if (ids.length) new ProfileStore(ctx.profileFile || PROFILE_FILE).load().touchRecalled(ids);
+    const rows = candidates.filter(row => row.type === 'personal');
+    const ids = rows.map(row => row.id);
+    if (!ids.length) return;
+    const profile = new ProfileStore(ctx.profileFile || PROFILE_FILE).load();
+    if (ctx.readOnly === true) {
+      const recorded = profile.touchReadOnlyRecalled(ids);
+      for (const row of rows) {
+        const usage = recorded[row.id];
+        if (usage) {
+          row.readOnlyRecallCount = usage.count;
+          row.lastReadOnlyRecalledAt = usage.lastAt;
+        }
+      }
+      return;
+    }
+    profile.touchRecalled(ids);
   } catch { /* Ageing bookkeeping must never fail a recall. */ }
 }
 
@@ -138,9 +175,8 @@ async function rank(args, scoped, ranked, ctx, terms) {
       if (semantic.scores.size) {
         // Semantic order is model-derived. Unindexed rows stay available during a
         // cold/partial build; lexical ranking only orders that remainder.
-        const candidates = scoped.filter(r => semantic.scores.has(r))
-          .map(r => ({ ...r, score: semantic.scores.get(r) }))
-          .sort((a, b) => Number(Boolean(a.stale)) - Number(Boolean(b.stale)) || b.score - a.score);
+        const candidates = sortByScore(scoped.filter(r => semantic.scores.has(r))
+          .map(r => ({ ...r, score: semantic.scores.get(r) })));
         const indexedIds = new Set(candidates.map(r => `${r.type}:${r.projectId || ''}:${r.id}`));
         candidates.push(...ranked.filter(r => !indexedIds.has(`${r.type}:${r.projectId || ''}:${r.id}`)));
         return { candidates, meta: { mode: semantic.indexed === scoped.length ? 'semantic' : 'hybrid', embedding,
@@ -150,7 +186,8 @@ async function rank(args, scoped, ranked, ctx, terms) {
   }
   const matches = terms.length ? ranked.filter(r => r.score > 0) : ranked;
   const fallback = terms.length > 0 && matches.length === 0;
-  const candidates = fallback ? ranked.sort((a, b) => Number(b.type === 'personal') - Number(a.type === 'personal') || String(b.at || '').localeCompare(String(a.at || ''))) : matches;
+  const candidates = fallback ? ranked.sort((a, b) => Number(b.type === 'personal') - Number(a.type === 'personal') ||
+    (a.type === 'personal' && b.type === 'personal' ? comparePersonalConfidence(a, b) : compareRecency(a, b))) : matches;
   return { candidates, meta: { mode: fallback || !terms.length ? 'browse' : 'search', matched: matches.length,
     ...(embedding ? { embedding } : {}),
     ...(fallback ? { notice: 'No keyword matches. These are stored candidates, not asserted matches. Judge relevance from meaning; paginate or rephrase before saying nothing is known.' } : {}),

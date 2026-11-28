@@ -9,15 +9,17 @@ import { BrowserOperationStore } from '../../src/integrations/chatgpt-browser/op
 import { BrowserDelivery } from '../../src/integrations/chatgpt-browser/delivery.mjs';
 import { browserWire } from '../../services/chatgpt-bridge/config.mjs';
 import { executeBoundSend, executeBoundStop } from '../../desktop/chatgpt-companion/commands.mjs';
+import { readSelectedPage } from '../../desktop/chatgpt-companion/content.mjs';
+import { readChatList } from '../../desktop/chatgpt-companion/chat-list.mjs';
 
 const conversationId = crypto.randomUUID(), userMessageId = crypto.randomUUID(), turnId = crypto.randomUUID();
 const binding = { leaseId: 'browser-fixture-lease', epoch: 'browser-fixture-epoch', tabId: 1, conversationId,
   browserId: 'browser-fixture', threadId: 'host-fixture', workspacePath: 'host-only' };
 const fixtureOrigin = 'http://ankita-fixture.local';
 const config = { ...browserWire, chatgptOrigin: fixtureOrigin };
-const installedApps = [{ name: 'ANKITA Core', system_hint: 'plugin:asdk_app_fixture_core' }, { name: 'ANKITA Desktop', system_hint: 'connector:asdk_app_fixture_desktop' }]; // Test-only native app catalogue.
+const installedApps = [{ name: 'ANKITA Core', system_hint: 'plugin:asdk_app_fixture_core' }]; // Test-only unified native app catalogue.
 async function fixture(t, { busy = false, draft = '', loseAck = false, shell = false, search = false, delayedControl = false, appNames = [], apps = installedApps, opening = false,
-  question = 'unique browser question', storageEscapePasses = 0, storedQuestion } = {}) {
+  deferTurn = false, question = 'unique browser question', storageEscapePasses = 0, storedQuestion } = {}) {
   const ownerBinding = opening ? { ...binding, conversationId: null, openingId: crypto.randomUUID() } : binding;
   const browser = await chromium.launch({ headless: true }); t.after(() => browser.close());
   const page = await browser.newPage();
@@ -29,7 +31,7 @@ async function fixture(t, { busy = false, draft = '', loseAck = false, shell = f
   await page.addScriptTag({ path: fileURLToPath(new URL('../../desktop/chatgpt-companion/upstream/delivery.js', import.meta.url)) });
   await page.evaluate(() => fetch('/backend-api/system_hints?mode=plugins'));
   await page.waitForFunction(() => window.AnkitaAppMentions.resolve(['ANKITA Core']).reason !== 'apps-unobserved');
-  await page.evaluate(({ conversationId, userMessageId, turnId, assistantMessageId, shell, search, delayedControl, opening, storageEscapePasses, storedQuestion }) => {
+  await page.evaluate(({ conversationId, userMessageId, turnId, assistantMessageId, shell, search, delayedControl, opening, deferTurn, storageEscapePasses, storedQuestion }) => {
     window.sentCount = 0;
     if (delayedControl) {
       const button = document.querySelector('[data-testid="send-button"]'); button.disabled = true;
@@ -63,6 +65,7 @@ async function fixture(t, { busy = false, draft = '', loseAck = false, shell = f
         }
       }
       document.querySelector('form').before(section); document.querySelector('#prompt-textarea').textContent = '';
+      if (deferTurn) { section.hidden = true; window.showTurn = () => { section.hidden = false; }; }
       window.finishFixture = () => {
         interim.channel = 'final'; interim.end_turn = true; interim.status = 'finished_successfully'; interim.content.parts = ['unique final answer'];
         const entry = section.__reactFiber$fixture.memoizedProps.entry;
@@ -76,7 +79,7 @@ async function fixture(t, { busy = false, draft = '', loseAck = false, shell = f
         }
       };
     };
-  }, { conversationId, userMessageId, turnId, assistantMessageId: crypto.randomUUID(), shell, search, delayedControl, opening, storageEscapePasses, storedQuestion });
+  }, { conversationId, userMessageId, turnId, assistantMessageId: crypto.randomUUID(), shell, search, delayedControl, opening, deferTurn, storageEscapePasses, storedQuestion });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-browser-send-')); t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new BrowserOperationStore({ directory }), delivery = new BrowserDelivery({ store });
   const operation = { id: crypto.randomUUID(), binding: ownerBinding, kind: 'send', text: question, ...(appNames.length ? { appNames } : {}) };
@@ -89,8 +92,35 @@ async function fixture(t, { busy = false, draft = '', loseAck = false, shell = f
   const acknowledge = async receipt => { if (loseAck) throw new Error('lost acknowledgement'); return delivery.receipt(operation.id, { ...ownerBinding, conversationId: receipt.conversationId }, receipt); };
   const run = () => executeBoundSend(chromeApi, offered, { config, authorize, acknowledge });
   const snapshot = () => page.evaluate(({ binding, config }) => window[config.deliveryGlobal].snapshot(binding, config), { binding: ownerBinding, config });
-  return { page, run, snapshot, delivery, store, operation, directory, chromeApi };
+  return { page, run, snapshot, delivery, store, operation, directory, chromeApi, ownerBinding };
 }
+
+test('visible ChatGPT sidebar chats are listed once with their titles', async t => {
+  const browser = await chromium.launch({ headless: true }); t.after(() => browser.close());
+  const page = await browser.newPage(), origin = 'http://chat-list.test', first = crypto.randomUUID(), second = crypto.randomUUID();
+  await page.route(`${origin}/**`, route => route.fulfill({ contentType: 'text/html', body: `<nav>
+    <a href="/c/${first}" aria-label="Greeting ankita proof">Greeting ankita proof</a>
+    <a href="/c/${first}">Duplicate row</a>
+    <a href="/c/${second}">Second chat</a>
+    <a href="/c/${crypto.randomUUID()}" hidden>Hidden chat</a>
+    <a href="/c/${crypto.randomUUID()}" class="markdown">Quoted link</a>
+  </nav>` }));
+  await page.goto(`${origin}/`);
+  const chats = await page.evaluate(({ source, config }) => (0, eval)(`(${source})`)(config), { source: readChatList.toString(), config: { ...config, chatgptOrigin: origin, maxChats: 10 } });
+  assert.deepEqual(chats, [{ id: first, title: 'Greeting ankita proof' }, { id: second, title: 'Second chat' }]);
+});
+
+test('an owned blank send reports its new conversation before the answer row is readable', async t => {
+  const { page, run, ownerBinding } = await fixture(t, { opening: true, deferTurn: true });
+  assert.equal((await run()).dispatched, true);
+  const scope = { leaseId: ownerBinding.leaseId, epoch: ownerBinding.epoch, tabId: ownerBinding.tabId,
+    conversationId: null, openingId: ownerBinding.openingId };
+  const observed = await page.evaluate(({ source, config, scope }) => (0, eval)(`(${source})`)(null, config, scope, null, []),
+    { source: readSelectedPage.toString(), config, scope });
+  assert.equal(observed.conversationId, conversationId, 'the new real chat is reported after the owned Send');
+  assert.equal(observed.openingActive, true, 'the host can prove the navigation belongs to the dispatched Send');
+  assert.equal(observed.delivery, null, 'this transition does not require a readable native user row');
+});
 
 test('app-owned receipts accept one native storage-escape pass and preserve literal backslashes', async t => {
   const question = 'Print C:\\temp\\check and \\"quoted\\" literally';
@@ -171,7 +201,7 @@ test('a tagged Send with lost ACK can reload and stop its owned generation once'
 });
 
 test('connected apps are native tags before the one Send and their inline links do not break the exact receipt', async t => {
-  const appNames = ['ANKITA Core', 'ANKITA Desktop'];
+  const appNames = ['ANKITA Core'];
   const { page, run, snapshot, store, operation } = await fixture(t, { appNames });
   assert.equal((await run()).dispatched, true);
   const observed = await snapshot();

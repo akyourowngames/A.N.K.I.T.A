@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseSkillFile, loadSkills, reloadSkills, skillPromptLines, skillsDir } from '../../src/core/skills.mjs';
+import { parseSkillFile, loadSkills, loadSkillCatalog, skillLoadFailure, reloadSkills, skillPromptLines, skillsDir } from '../../src/core/skills.mjs';
 import { run as readSkill, renderSkill } from '../../tools/skills/skill.mjs';
 import { buildSystemPrompt, Agent } from '../../src/core/agent.mjs';
 import { coreNames, needsApproval, isReadOnly } from '../../tools/index.mjs';
@@ -50,6 +50,10 @@ test('loader skips broken entries, sorts good ones, and refreshes after a file e
   try {
     assert.deepEqual(loadSkills(dir).map(skill => skill.name), ['alpha', 'zeta']);
     assert.equal(errors.length, 1, 'one diagnostic for invalid entry');
+    const catalog = loadSkillCatalog(dir);
+    assert.deepEqual(catalog.errors.map(item => item.name), ['broken'], 'a broken skill remains visible to settings');
+    assert.match(skillLoadFailure(catalog, 'broken'), /could not be loaded: invalid or mismatched name/);
+    assert.equal(skillLoadFailure(catalog, 'alpha'), '');
     const file = path.join(dir, 'alpha', 'SKILL.md');
     fs.writeFileSync(file, fixture('alpha').replace('Follow the checklist.', 'Use the updated checklist.'));
     assert.match(loadSkills(dir)[0].body, /updated checklist/);

@@ -9,7 +9,7 @@ import { _electron } from 'playwright';
 import { discoverCompanion } from '../../desktop/chatgpt-companion/discovery.mjs';
 
 const NATIVE_TIMEOUT_MS = 30_000; // Milliseconds per isolated native fixture step; not production retry policy.
-test('actual Electron opens a blank owned chat and returns its first exact reply without pairing', { timeout: NATIVE_TIMEOUT_MS }, async t => {
+test('actual Electron selects an existing owned chat and returns its first exact reply without pairing', { timeout: NATIVE_TIMEOUT_MS }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-owned-native-'));
   const env = { ...process.env, ANKITA_WINDOW_FIXTURE: directory, CONFIG_DIR: path.join(directory, 'config') };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -19,7 +19,7 @@ test('actual Electron opens a blank owned chat and returns its first exact reply
   console.log('OWNED_NATIVE_PHASE', await application.evaluate(() => globalThis.fixture.phase));
   const state = await application.evaluate(async () => (await globalThis.fixture.ready).state);
   console.log('OWNED_NATIVE_READY', JSON.stringify(state));
-  assert.equal(state.status, 'ready'); assert.equal(state.conversationId, null, 'opening is not a fabricated server chat');
+  assert.equal(state.status, 'ready'); assert.ok(state.conversationId, 'the fixture selects a real existing chat instead of a blank opening');
   const expected = await application.evaluate(() => globalThis.fixture.final);
   const firstOperation = await application.evaluate(async () => {
     let queued;const ready=new Promise(resolve=>{queued=resolve;});
@@ -50,6 +50,8 @@ test('actual Electron opens a blank owned chat and returns its first exact reply
   const switched = await application.evaluate(async () => {
     const manager = globalThis.fixture.manager, first = manager.view().conversationId;
     const later = await manager.send({ threadId: 'native-owner', text: 'Native owned later question', includeTools: false }); await manager.consume(later.operationId);
+    await manager.start({ threadId: 'second-owner', mode: 'builtin' });
+    await manager.openChat(crypto.randomUUID());
     const second = await manager.send({ threadId: 'second-owner', text: 'Other teammate first question', includeTools: false }); await manager.consume(second.operationId);
     const other = manager.view().conversationId;
     await manager.start({ threadId: 'native-owner', mode: 'builtin' });
@@ -64,6 +66,25 @@ test('actual Electron opens a blank owned chat and returns its first exact reply
   });
   assert.notEqual(switched.first, switched.other); assert.equal(switched.restored, switched.first);
   assert.equal(switched.sends, 2); assert.equal(switched.replayed, 0); assert.equal(switched.logicalIdPreserved, true); assert.equal(switched.noStartupLaunch, true);
+  const workerProof = await application.evaluate(async expected => {
+    const manager = globalThis.fixture.manager, parentBinding = manager.bridge.view().binding;
+    manager.gateway = { close: async () => {} }; manager.gatewayBinding = parentBinding;
+    const receipt = JSON.parse(await manager.runSubagent(parentBinding, { subagent_type: 'explore', description: 'Fixture worker',
+      prompt: 'Inspect this isolated ChatGPT page and report its fixture answer.' }, { callId: 'fixture-parent-call' }));
+    const tabs = await manager.ownedWindow.api.tabs.query(), child = tabs.find(tab => tab.id !== manager.ownedTabId);
+    const [{ result: prompt }] = await manager.ownedWindow.api.scripting.executeScript({ target: { tabId: child.id },
+      func: () => document.querySelector('[data-testid="conversation-turn-fixture"]')?.textContent ?? '' });
+    return { receipt, prompt, parentTabId: manager.bridge.view().binding.tabId, selectedTabId: manager.ownedTabId,
+      childConversationId: child.url.split('/c/')[1]?.split(/[?#]/)[0] ?? null };
+  }, expected);
+  console.log('OWNED_CHATGPT_WORKER_ROUNDTRIP', JSON.stringify({ status: workerProof.receipt.status,
+    resultMatched: workerProof.receipt.result.includes(expected), promptIncluded: workerProof.prompt.includes('Inspect this isolated ChatGPT page'),
+    parentRestored: workerProof.parentTabId === workerProof.selectedTabId, separateConversation: Boolean(workerProof.childConversationId) }));
+  assert.equal(workerProof.receipt.status, 'completed');
+  assert.ok(workerProof.receipt.result.includes(expected));
+  assert.match(workerProof.prompt, /Inspect this isolated ChatGPT page/);
+  assert.equal(workerProof.parentTabId, workerProof.selectedTabId);
+  assert.ok(workerProof.childConversationId);
   const stopped = await application.evaluate(async () => {
     const manager = globalThis.fixture.manager;
     let queued; const ready = new Promise(resolve => { queued = resolve; });

@@ -1,5 +1,6 @@
 import { wire } from './wire.mjs';
 import { readSelectedPage } from './content.mjs';
+import { readChatList } from './chat-list.mjs';
 import { executeBoundSend, executeBoundStop } from './commands.mjs';
 import { discoverCompanion } from './discovery.mjs';
 import { readChromeSignIn, SIGN_IN_ERRORS } from './sign-in.mjs';
@@ -10,6 +11,7 @@ const ORIGINS_FILE = 'upstream/request-origins.js'; // Passive native request id
 const DELIVERY_FILE = 'upstream/delivery.js'; // Native Send custody; inactive unless the host offers a durable operation.
 const APP_MENTIONS_FILE = 'upstream/app-mentions.js'; // Passive metadata observer; selected names become native app tags only during an authorized Send.
 const APP_OBSERVER_ID = 'ankita-selected-app-catalogue'; // One document-start observer, restricted to the chosen conversation route.
+const POPUP_MESSAGE_TYPES = new Set(['status', 'connect', 'bind', 'disconnect', 'sign-in-transfer']); // ChatGPT popup messages must not consume browser-control requests.
 const MAIN_WORLD = 'MAIN';
 const AUTH_PREFIX = wire.bearerPrefix;
 const JSON_TYPE = wire.jsonContentType;
@@ -20,13 +22,28 @@ const WAKE_ALARM = 'ankita-companion-wake'; // Browser-owned wake survives MV3 w
 const WAKE_INTERVAL_MINUTES = 0.5; // Minutes/Chrome's minimum periodic MV3 alarm cadence; active work still uses pollMs.
 let discoveryIssue = null;
 let connectionEpoch = 0; // Popup Connect/Disconnect invalidate older asynchronous provisioning responses.
-async function ensureTarget(current, targetUrl) {
+export async function ensureTarget(current, targetUrl, { bind = true } = {}) {
   const desired = new URL(targetUrl);
   if (desired.origin !== wire.chatgptOrigin) throw new Error('ANKITA requested an unsupported ChatGPT page');
   const openingId = new URLSearchParams(desired.hash.slice(1)).get(wire.openingFragmentKey);
   const conversationId = conversation(targetUrl);
   if (!conversationId && !openingId) throw new Error('ANKITA opening identity is missing');
-  let selected = (await chrome.tabs.query({ url: wire.chatgptMatch })).find(tab => conversationId ? conversation(tab.url) === conversationId : tab.url === targetUrl);
+  const candidates = await chrome.tabs.query({ url: wire.chatgptMatch });
+  let selected = candidates.find(tab => conversationId ? conversation(tab.url) === conversationId : tab.url === targetUrl);
+  if (!selected && !conversationId) {
+    // An opening target must be its own tab. Never reuse the parent ChatGPT
+    // conversation or a plain home: that made a worker's first-message tab
+    // silently never open, then time out.
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true, url: wire.chatgptMatch });
+    if (active && openingFrom(active.url) === openingId) selected = active;
+  }
+  if (!selected && conversationId) {
+    // Reuse a ChatGPT tab instead of opening another window for a conversation
+    // the owner picked from the chat list.
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true, url: wire.chatgptMatch });
+    const reuse = active ?? candidates[0];
+    if (reuse) selected = await chrome.tabs.update(reuse.id, { url: targetUrl });
+  }
   if (!selected && current.targetUrl === targetUrl && current.targetTabId) selected = await chrome.tabs.get(current.targetTabId).catch(() => null);
   if (!selected) {
     if (chrome.scripting.registerContentScripts) {
@@ -43,8 +60,8 @@ async function ensureTarget(current, targetUrl) {
   }
   const available = await tabs(current), tab = available.find(tab => tab.id === selected.id);
   if (!tab) return; // The same opening is still navigating; observing it later cannot create a duplicate window.
-  if (conversationId ? tab.conversationId !== conversationId : tab.conversationId !== null || tab.openingId !== openingId) return;
-  await request(current, wire.routes.bind, { browserId: current.browserId, tabId: tab.id, conversationId: tab.conversationId,
+  if (conversationId ? tab.conversationId !== conversationId : tab.conversationId === null && tab.openingId !== openingId) return;
+  if (bind) await request(current, wire.routes.bind, { browserId: current.browserId, tabId: tab.id, conversationId: tab.conversationId,
     ...(tab.openingId ? { openingId: tab.openingId } : {}) });
 }
 async function automaticallyConnect() {
@@ -62,8 +79,10 @@ async function automaticallyConnect() {
   return current;
 }
 let timer, tickPromise;
+let nextDelay = wire.pollMs;
 let observedPath = null;
 const conversation = url => { try { const parsed = new URL(url); return parsed.origin === wire.chatgptOrigin ? parsed.pathname.match(new RegExp(wire.conversationPattern, 'i'))?.[1] ?? null : null; } catch { return null; } };
+const openingFrom = url => { try { const parsed = new URL(url); return parsed.origin === wire.chatgptOrigin && parsed.pathname === '/' ? new URLSearchParams(parsed.hash.slice(1)).get(wire.openingFragmentKey) : null; } catch { return null; } };
 export async function observeBoundTab(chromeApi, binding, readback, config = wire, appIdentities = []) {
   const before = await chromeApi.tabs.get(binding.tabId);
   if (conversation(before.url) !== binding.conversationId && !(binding.conversationId === null && binding.openingId)) return null;
@@ -83,7 +102,8 @@ export async function observeBoundTab(chromeApi, binding, readback, config = wir
     receipt: readback.receipt, appMentions: readback.appMentions, scope } : null;
   const readings = await chromeApi.scripting.executeScript({ target: { tabId: binding.tabId }, world: MAIN_WORLD, func: readSelectedPage, args: [binding.conversationId, config, scope, projected, appIdentities] });
   const after = await chromeApi.tabs.get(binding.tabId);
-  if (conversation(after.url) !== binding.conversationId && !(binding.conversationId === null && binding.openingId && readings[0]?.result?.delivery?.receipt?.conversationId === conversation(after.url))) return null;
+  if (conversation(after.url) !== binding.conversationId && !(binding.conversationId === null && binding.openingId &&
+    (readings[0]?.result?.delivery?.receipt?.conversationId === conversation(after.url) || readings[0]?.result?.openingActive === true))) return null;
   if (readings.length !== 1) return null;
   return readings[0].result;
 }
@@ -127,18 +147,39 @@ async function request(current, route, input) {
 }
 async function tabs(current) {
   const found = await chrome.tabs.query({ url: wire.chatgptMatch });
+  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   return request(current, wire.routes.tabs, { browserId: current.browserId,
+    ...(found.some(tab => tab.id === active?.id) ? { activeTabId: active.id } : {}),
     tabs: found.slice(0, wire.maxTabs).map(tab => ({ id: tab.id, url: tab.url, title: tab.title })) });
+}
+async function reportChatList(current, nonce, binding) {
+  const found = await chrome.tabs.query({ url: wire.chatgptMatch });
+  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const tab = found.find(item => item.id === binding?.tabId) ?? found.find(item => item.id === active?.id) ?? found[0];
+  if (!tab) return;
+  const readings = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: MAIN_WORLD, func: readChatList, args: [wire] });
+  if (readings.length !== 1 || !Array.isArray(readings[0]?.result)) return;
+  await request(current, wire.routes.chats, { browserId: current.browserId, nonce, chats: readings[0].result });
+}
+export function companionPollDelay(status, config = wire) {
+  const active = Boolean(status?.operation || status?.readback || status?.stopOperation || status?.stopReadback ||
+    (config.chatListNonceField && status?.[config.chatListNonceField]) || (config.openChatUrlField && status?.[config.openChatUrlField]));
+  return active ? config.activePollMs : config.pollMs;
 }
 async function readTick() {
   clearTimeout(timer);
+  nextDelay = wire.pollMs;
   let current;
   try {
     current = await session() ?? await automaticallyConnect();
     if (!current) return;
     await tabs(current);
     const status = await request(current, wire.routes.poll);
+    nextDelay = companionPollDelay(status);
+    if (status[wire.chatListNonceField]) await reportChatList(current, status[wire.chatListNonceField], status.binding);
+    if (status[wire.openChatUrlField]) await ensureTarget(current, status[wire.openChatUrlField]);
     if (status.targetUrl) await ensureTarget(current, status.targetUrl);
+    if (status[wire.workerTargetField]) await ensureTarget(current, status[wire.workerTargetField], { bind: false });
     if (Number.isSafeInteger(status.showTabId)) {
       const tab = await chrome.tabs.update(status.showTabId, { active: true });
       await chrome.windows.update(tab.windowId, { focused: true });
@@ -171,7 +212,7 @@ function tick() {
         }
       }
     }
-    timer = setTimeout(tick, wire.pollMs);
+    timer = setTimeout(tick, nextDelay);
   });
   return tickPromise;
 }
@@ -224,7 +265,9 @@ async function action(message) {
   if (message.type === 'status') return { ...await request(current, wire.routes.status), tabs: await tabs(current) };
   if (message.type === 'bind') {
     const available = await tabs(current); const selected = available.find(tab => tab.id === message.tabId);
-    if (!selected) throw new Error('Select an existing ChatGPT conversation');
+    if (!selected) throw new Error('Select an existing ChatGPT chat');
+    const focused = await chrome.tabs.update(selected.id, { active: true });
+    if (Number.isSafeInteger(focused?.windowId)) await chrome.windows.update(focused.windowId, { focused: true });
     const binding = await request(current, wire.routes.bind, { browserId: current.browserId, tabId: selected.id, conversationId: selected.conversationId, ...(selected.openingId ? { openingId: selected.openingId } : {}) });
     await tick(); return { binding };
   }
@@ -233,6 +276,7 @@ async function action(message) {
 if (globalThis.chrome?.runtime?.onMessage) {
   chrome.alarms?.onAlarm.addListener(alarm => { if (alarm?.name === WAKE_ALARM) void tick(); });
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (!POPUP_MESSAGE_TYPES.has(message?.type)) return false;
     if (!trustedPopup(sender, chrome.runtime)) { respond({ error: 'Only the companion popup may request a connection' }); return false; }
     action(message).then(value => respond({ value }), error => respond({ error: error.message })); return true;
   });

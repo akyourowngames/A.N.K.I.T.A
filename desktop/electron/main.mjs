@@ -59,7 +59,7 @@ let companionCapture = null;
 let captureStartup = null;
 let phonePairing = null;
 const CAPTURE_CONFIG_FILE = 'companion-capture.json'; // Private bridge port and paired-helper credentials in CONFIG_DIR.
-const HELPER_DIRECTORY = 'browser-helper'; // Real unpacked directory for Chrome/Edge's Load unpacked command.
+const COMPANION_DIRECTORY = 'chatgpt-companion'; // The only real unpacked ANKITA extension folder for Chrome/Edge.
 const PAIRING_NOTIFICATION = Object.freeze({ title: 'Pairing request', body: name => `${name} wants to connect to ${APP_NAME}. Approve it in Settings.` }); // Shown only while the window is out of sight.
 function sendToWindows(event) {
   if (window && !window.isDestroyed()) window.webContents.send('engine:event', event);
@@ -511,7 +511,7 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     return runCaptureAction({
       action, payload, surface: fromIsland ? 'island' : 'main', sourceId: event.sender.id,
       start: () => captureService(current),
-      openHelper: () => shell.openPath(app.isPackaged ? path.join(process.resourcesPath, HELPER_DIRECTORY) : path.resolve(here, '..', HELPER_DIRECTORY)),
+      openHelper: () => shell.openPath(app.isPackaged ? path.join(process.resourcesPath, COMPANION_DIRECTORY) : path.resolve(here, '..', COMPANION_DIRECTORY)),
     });
   }
   if (action === PERSONALITY_ACTIONS.get) return current.getPersonality();
@@ -593,6 +593,7 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     }
     case 'listModels': return current.listModels();
       case 'listSkills': return current.listSkills();
+      case 'listSkillErrors': return current.listSkillErrors();
       case 'getStartupProfile': return current.getStartupProfile();
       case 'setSkillEnabled': return current.setSkillEnabled(payload.name, payload.enabled);
     case 'setModel': return current.setModel(payload.id, payload.modelId);
@@ -605,6 +606,9 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
       const text = await current.browserHandoff(payload); clipboard.writeText(text); return { copied: true };
     }
     case CHATGPT_CONNECTION_ACTIONS.start: return current.startChatgptConnection(payload);
+    case CHATGPT_CONNECTION_ACTIONS.bind: return current.chatgptBrowser?.selectChat(payload.tabId);
+    case CHATGPT_CONNECTION_ACTIONS.listChats: return current.chatgptBrowser?.refreshChats();
+    case CHATGPT_CONNECTION_ACTIONS.openChat: return current.chatgptBrowser?.openChat(payload.conversationId);
     case CHATGPT_CONNECTION_ACTIONS.show: return current.chatgptBrowser?.show();
     case CHATGPT_CONNECTION_ACTIONS.signIn: return current.chatgptBrowser?.startSignInTransfer();
     case CHATGPT_CONNECTION_ACTIONS.nativePreferences: return current.chatgptBrowser?.readNativePreferences() ?? { tunnels: {}, savedKeys: [] };

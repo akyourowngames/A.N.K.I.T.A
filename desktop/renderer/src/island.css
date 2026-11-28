@@ -35,8 +35,7 @@ html, body { margin: 0; width: 100%; height: 100%; padding: 0; overflow: hidden;
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: .45; cursor: default; }
-button:focus-visible, summary:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: none; }
-button:focus-visible, summary:focus-visible { filter: brightness(1.15); }
+button:focus-visible, summary:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid color-mix(in srgb, var(--blue) 82%, white 18%); outline-offset: 2px; }
 button, summary { -webkit-app-region: no-drag; }
 .island { position: relative; width: 100%; height: 100%; background: var(--shell); border: 1px solid var(--hairline); border-top: 0; border-radius: 0 0 var(--radius-shell) var(--radius-shell); overflow: hidden; }
 .island-petit { padding: 8px 18px; }
@@ -131,7 +130,7 @@ button, summary { -webkit-app-region: no-drag; }
 .island-chat-body { width: 100%; display: flex; flex-direction: column; min-height: 0; gap: 8px; }
 .island-chat-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px; align-items: center; font-size: 11px; color: var(--dim); }
 .island-chat-heading label { white-space: nowrap; }
-.island-chat-heading select { background: var(--card); color: var(--ink); border: 0; border-radius: 4px; max-width: 130px; font-weight: 600; }
+.island-chat-heading select { min-width: 0; background: var(--card); color: var(--ink); border: 1px solid var(--hairline); border-radius: 7px; max-width: min(190px, 48vw); padding: 5px 23px 5px 8px; font-size: 11px; font-weight: 600; }
 .island-chat-heading > span { font-size: 10px; color: var(--quiet); }
 .island-chat-log { flex: 1; min-height: 100px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--raised) transparent; padding: 4px 2px; user-select: text; }
 .chat-row { display: flex; margin: 10px 0; min-width: 0; }
@@ -237,3 +236,5 @@ button, summary { -webkit-app-region: no-drag; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+.island :focus-visible { outline: 2px solid color-mix(in srgb, var(--blue) 82%, white 18%); outline-offset: 2px; }
+.island .island-card { border-color: color-mix(in srgb, var(--hairline) 80%, var(--blue) 12%); }

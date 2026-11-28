@@ -5,6 +5,273 @@ Plan: `superpowers/plans/2026-10-12-chatgpt-browser-integration.md`.
 Branch: `codex/chatgpt-browser`, based on `a31c882` from remote `ankita`.
 The original checkout's uncommitted edits are preserved.
 
+## Current single-extension/Core state — 2026-11-28
+
+The source now has one installable Chrome extension at
+`desktop/chatgpt-companion`: its generated MV3 manifest loads the ChatGPT and
+browser-control service workers together and its popup has both workflows.
+The source `desktop/browser-helper` directory now contains shared modules only,
+with no separate extension manifest or popup. Browser page text is attached
+only after an explicit teammate drop; browser control runs after a paired,
+user-started action. Chrome may ask for all-sites and debugger permissions.
+
+The native MCP gateway exposes only `/core`. An explicitly owned ChatGPT Core
+connection receives all admitted local, computer and connected-plugin tools.
+Migration keeps an active Core tunnel first, then active Plugins, then active
+Desktop; when none is active, it prefers saved Core, Plugins, then Desktop.
+The selected old restricted key is copied into Core secure storage, with a
+retry marker if secure storage is temporarily unavailable; old encrypted
+entries are preserved.
+
+### Follow-up — 2026-11-28
+
+Fixed the reproduced startup failure when the saved Send journal contains app
+names from the former Core, Plugins and Desktop groups. Historical receipts can
+still be checked; newly queued sends remain limited to the single Core app.
+The companion now uses the active ChatGPT tab on first connection, accepts a
+blank home as a new chat, follows a focused or newly opened chat when the prior
+Send is settled, and saves the latest conversation per teammate/workspace. The
+owned ANKITA window uses the same automatic home/chat transition. An unsettled
+Send keeps its original chat binding.
+
+Red/green evidence: `test/integrations/chatgpt-operation-store.test.mjs` first
+failed with the exact screenshot error at journal validation, then passed 8/8;
+`test/integrations/chatgpt-companion.test.mjs` passed 33/33, including active
+Chrome home reuse and automatic tab switching; `test/desktop/chatgpt-browser.test.mjs`
+passed 32/32, including saved-chat restoration through a new home and back;
+`test/desktop/chatgpt-companion-popup.test.mjs` passed 3/3; and
+`test/desktop/browser-extension-live.test.mjs` passed 1/1 with
+`EXTENSION_LIVE_OK` for pairing, page control, restarts and revocation.
+`npm run desktop:build` passed TypeScript and built all 423 renderer modules.
+A real signed-in Chrome profile was not exercised in this follow-up.
+
+### Remaining-area audit — 2026-11-28
+
+This pass re-checked the six reported areas against the current source and tests.
+No new defect was found in partial-reply display, worker chats, or chat
+selection; those paths are fixture-verified below. A real signed-in ChatGPT
+account, installed Chrome profile, and packaged installer were still unavailable,
+so they remain live gates rather than claimed results.
+
+Confirmed and fixed:
+
+- **Projectless commands.** Desktop chats with **No project** previously ran
+  commands in the app process folder (`process.cwd()`), which is not a predictable
+  writable folder for an installed app. Typed chats, scheduled jobs, and browser
+  chats now share the app-data `chatgpt-workspace` folder, created before use; a
+  selected project still wins. A missing folder now returns
+  `Error: working folder "<path>" does not exist or is not a folder` before any
+  spawn, instead of `spawn ... ENOENT`. The command path itself is not sandboxed.
+- **Unavailable reply images.** A Markdown image that fails to load is replaced
+  with "Image could not be loaded: <alt>" and an **Open image** link. Valid
+  Markdown images still render. Image-only search directives still become the
+  existing "Image preview unavailable" notice because the page provides no image
+  bytes or link.
+- **Skill load failures.** Invalid installed skills were only logged to the
+  console and vanished from Settings. The catalogue now retains their exact parse
+  error; Settings → Plugins → Skills shows it, and the `skill` tool returns the
+  same reason before saying the skill is unknown.
+- **Test isolation.** Two older engine tests read the machine's real
+  `desktop-settings.json`; the user's saved ChatGPT Browser provider made them
+  take the browser path. They now use a temporary settings file. This was a test
+  fixture issue, not a product change.
+- **Stale Electron assertion.** `scripts/verify-chatgpt-browser.mjs` still
+  expected three native connection cards after the UI moved to the single
+  **ANKITA Core** card, so a healthy app failed its own check. The assertion now
+  uses `CHATGPT_NATIVE_SURFACES.length`. The rerun exited 0 with
+  `actualElectron:true, desktopReplyMatched:true, appErrors:[], rendererErrors:[],
+  crashResumeWithoutReplay:true, nativeStopConfirmed:true, hostedChatGpt:false`,
+  against the isolated local ChatGPT DOM fixture, not the user's account.
+
+Verification (focused, not the full suite):
+
+- `test/core/skills.test.mjs`, `test/core/run-command.test.mjs`,
+  `test/desktop/desktop.test.mjs`, `test/desktop/skills-load-errors.test.mjs`,
+  `test/desktop/desktop-version.test.mjs`: **29/29**.
+- `test/desktop/chatgpt-browser.test.mjs`: **34/34**.
+- `test/integrations/chatgpt-companion.test.mjs`,
+  `chatgpt-browser-send.test.mjs`, `test/desktop/assistant-markdown.test.mjs`,
+  `test/core/tool-host.test.mjs`: **77/77**.
+- `test/desktop/browser-skill-loading.test.mjs`: **2/2**;
+  `test/desktop/startup-profile-ui.test.mjs`: **1/1**;
+  `test/desktop/personality.test.mjs`: **2/2**; `personality-ui.test.mjs`: **1/1**;
+  `test/desktop/desktop-channels.test.mjs` + `everyday-assistant.test.mjs`:
+  **20/20**.
+- New UI regressions: `assistant-image-ui.test.mjs` **1/1** (failed image becomes
+  a fallback, valid image still renders) and `skills-error-ui.test.mjs` **1/1**
+  (Settings names the failed skill and reason). `npm run desktop:build` exited 0.
+- Running two Vite/Playwright files at once reproduced the documented shared-cache
+  failure `WebSocket closed without opened.`; the same personality UI file passed
+  alone. Browser UI files remain serial.
+
+Remaining unverified: a live signed-in ChatGPT reply (including how this account's
+current page marks a final `end_turn`), the installed extension in the user's real
+Chrome, worker launch in that account, the packaged Electron app, and non-Windows
+installers. Native image widgets that ChatGPT does not include in reply Markdown
+remain outside the text reader; the product shows no invented picture for them.
+
+### Existing-chat-only picker and all-chat list — 2026-11-28
+
+The user's screenshots showed ANKITA claiming Research desk had
+“Greeting ankita proof” selected while the active bridge binding was actually a
+blank opening for a different teammate (`sis`). Sending from that state clicked
+ChatGPT but produced no accepted user row, so no answer could surface. The user
+asked to revert the automatic blank/new-chat behavior and show all ChatGPT
+chats in the provider picker, as CoS does.
+
+Changes:
+
+- A main ChatGPT conversation must now be an existing chat selected by the
+  owner. Start opens the saved chat when one exists; otherwise it opens
+  ChatGPT's home only to load the sidebar chat list and leaves the provider at
+  **Choose a ChatGPT chat**. A blank home is never auto-bound, including when
+  the user clicks **New chat** while connected.
+- The provider chat picker reads the chats visible in ChatGPT's sidebar
+  (bounded to 100 rows; link IDs and visible titles only, no private API or
+  account-history request), plus open ChatGPT tabs. CoS's sidebar-link approach
+  (`a[data-sidebar-item]`/navigation links) is the reference.
+- Choosing a chat that is not open reuses a ChatGPT tab and opens
+  `/c/<id>`; choosing an open tab binds it directly. The picker offers
+  **Refresh chats** and explains when the sidebar is collapsed.
+- Worker fresh-chat openings still exist because workers are explicitly
+  separate ChatGPT chats. Only the main conversation forbids blank auto-use.
+- Sending with no selected chat fails immediately with “Choose an existing
+  ChatGPT chat in Settings → Providers before sending” instead of hanging.
+
+Verification: `chatgpt-companion.test.mjs` **37/37** including chat-list and
+open-chat requests; `chatgpt-browser-send.test.mjs` **14/14** including the
+visible sidebar reader; `chatgpt-browser.test.mjs` **34/34** including the
+blank-home refusal and existing-chat follow; `chatgpt-connection-ui.test.mjs`
+**1/1** including selecting a sidebar chat by conversation ID; the native owned
+window passed with an explicitly selected chat; and `tsc --noEmit` passed.
+The packaged app was not rebuilt in this pass because the user tests through
+`npm run desktop:dev`.
+
+### Blank-chat transition and first-message disconnect — 2026-11-28
+
+This transition remains relevant only to worker or other explicitly created
+openings; the main provider above no longer creates a blank opening.
+
+The user's latest ledger showed `ANKITA Proof` was now used, but the owned Send
+was still clicked without a native user receipt and the provider disconnected.
+The cause was in the blank-chat opening path, not the app name: after Send,
+ChatGPT navigates from `/#ankita-opening=...` to `/c/<new-id>`. The companion
+withheld that new conversation ID until it could already read the exact user
+row. When the row was not readable immediately, it dropped every observation of
+the same tab, so the host never adopted the new chat and the connection went
+stale. That is the "disconnect after the first message" symptom.
+
+Fixes:
+
+- `readSelectedPage` now reports the real conversation ID with
+  `openingActive: true` when the delivery reader proves the navigation belongs
+  to the already-clicked owned Send.
+- The companion no longer discards that observation when the receipt is absent.
+- The host adopts the new conversation only when the tab is still the same
+  opening **and** a dispatched operation exists for it. An un-dispatched human
+  navigation is still refused.
+- The operation remains owned through `sameBrowserBinding`, so the later user
+  receipt and final answer settle under the adopted conversation.
+- Active Send/reply/Stop polling now runs every **250 ms** instead of the 2 s idle
+  cadence, matching CoS's active speed while keeping idle traffic low.
+
+Why earlier builds appeared to work: the older flow used a conversation already
+bound as `/c/<id>`, so the opening gate never applied. The newer automatic
+"reuse the active blank ChatGPT home" path created an opening
+(`conversationId: null`); only then did receipt-first adoption deadlock. The
+gates themselves are old (`content.mjs` and `background.mjs` in `e86db346`), but
+the blank-home auto-flow made them reachable. The app-name change from the old
+`ANKITA Proof`/`ANKITA Desktop` tags to `ANKITA Core` was the second, independent
+regression.
+
+Verification: `test/integrations/chatgpt-companion.test.mjs` passed **36/36**
+including the new adoption/refusal and active-poll cases;
+`chatgpt-browser-send.test.mjs` passed **13/13** including a hidden user row after
+an owned Send; the actual merged extension live test passed **1/1** with
+`EXTENSION_LIVE_OK`; and the rebuilt packaged app passed
+`packagedApplication:true, desktopReplyMatched:true, appErrors:[]`. The user must
+click **Reload** on the companion in Chrome because Chrome keeps the old extension
+worker until reloaded.
+
+### Owner Chrome and Core app follow-up — 2026-11-28
+
+Fixed three reported issues. Discovering a connected app no longer saves its
+old display name over the name the owner chose. A cached app path is only used
+when its actual ChatGPT display name matches the configured app name. When
+ChatGPT shows another installed name, owner settings offer to use it; they no
+longer require a rename in ChatGPT.
+
+The Chrome launcher now asks the discovered Chrome executable to open the owned
+ChatGPT URL even when Chrome is already running. It does this only when the
+companion has not already reported ChatGPT tabs, avoiding an extra window when
+an existing chat was found. Owner settings now show the live ChatGPT tab list
+and can bind a chosen tab without opening the extension popup. Tab inventory
+changes notify the owner window immediately. The selection remains visible
+while a reply is running, but cannot switch chats until that reply is settled.
+
+Red/green evidence: `test/desktop/chatgpt-chrome-launch.test.mjs` failed before
+the fix with `false !== true` when Chrome was already running, then passed 1/1;
+the chat picker was absent before the UI test and present after it; and the
+app-name adoption regressions are recorded below. Current checks passed:
+`test/integrations/chatgpt-companion.test.mjs` 34/34;
+`test/desktop/chatgpt-browser.test.mjs` 34/34;
+`test/desktop/chatgpt-connection-ui.test.mjs` 1/1; and
+`test/desktop/chatgpt-chrome-launch.test.mjs` 1/1. `npm run desktop:build`
+passed TypeScript and built all 423 renderer modules. A real already-open,
+signed-in Chrome profile and the packaged installer were not tested.
+
+### App-name adoption and no-tag fallback — 2026-11-28
+
+The user's real operation ledger showed the regression directly: 27 replies were
+accepted with the app tag **ANKITA Proof**, then the merged single-Core code sent
+**ANKITA Core** and produced four `app-not-found`, four `apps-unobserved`, and
+later unaccepted sends. ChatGPT has no **ANKITA Core** app, so the answer never
+started. The user intentionally named the installed app **ANKITA Proof** and
+asked not to rename it.
+
+Fixes:
+
+- `BrowserOperationStore.historicalAppNames()` returns the app names from the
+  newest Send whose native user row was accepted, ignoring rejected names.
+- `DesktopChatGptBrowser.readNativePreferences()` adopts that proven name when
+  the saved name is only the generated Core default, even if an earlier save
+  marked it `user`. A non-default name the owner saved is never reset. The saved
+  `nameSource` distinguishes `user`, `history` and `default`.
+- The settings mismatch now offers **Use this app name** instead of demanding a
+  ChatGPT rename.
+- If tag resolution still fails before any click (`apps-unobserved`,
+  `app-not-found`, `app-name-ambiguous`), ANKITA retries that message once
+  without app tags and shows a notice. `app-tag-unconfirmed` is never retried
+  because the draft or Send may already have been touched.
+- A dispatched message that produces no native user receipt within
+  `SEND_ACCEPT_TIMEOUT_MS` (45 seconds) is marked **uncertain** and reports that
+  ChatGPT did not confirm it. ANKITA stops thinking instead of waiting forever
+  and never resends automatically.
+
+Verification: the real ledger read (read-only) now resolves to
+`['ANKITA Proof', 'ANKITA Desktop']`; a copy of the real native-connections and
+operation files migrated to `{"appName":"ANKITA Proof","nameSource":"history"}`.
+The new adoption/fallback/timeout/runtime tests passed **6/6**, and the expanded
+operation-store suite passed **9/9**. The live profile currently saves
+`ANKITA Core` with `nameSource: user`; a copy of it migrated to
+`{"appName":"ANKITA Proof","nameSource":"history"}` with this build. The saved name is still **ANKITA Core** on disk until the
+app restarts with this build; the next read migrates it to **ANKITA Proof** and
+marks it `history`.
+
+Focused evidence on 2026-11-28: `test/core/tool-host.test.mjs` passed 20/20;
+`test/desktop/chatgpt-browser.test.mjs` 31/31;
+`test/integrations/chatgpt-tool-gateway.test.mjs` 7/7;
+`test/integrations/chatgpt-companion.test.mjs` 31/31;
+`test/integrations/chatgpt-browser-send.test.mjs` 12/12;
+`test/desktop/chatgpt-companion-popup.test.mjs` 3/3;
+`test/desktop/chatgpt-connection-ui.test.mjs` 1/1; and the live merged-extension
+test passed 1/1 with `EXTENSION_LIVE_OK` for pairing, page control, restarts and
+revocation. `scripts/verify-companion-capture.mjs` passed its real MV3 popup to
+service-worker pairing and explicit page-drop round trip. `npm run desktop:build`
+passed TypeScript and built all 423 renderer modules. The full suite, real Chrome
+user-profile check, OpenAI tunnel account, and packaged installer were not run;
+no release was created.
+
 ## Task 1: execution host and local native MCP
 
 - Baseline: `npm test` exited 0; 1208 tests, 1207 passed, 0 failed, 1 skipped.

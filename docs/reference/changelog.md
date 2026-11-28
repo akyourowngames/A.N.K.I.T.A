@@ -336,6 +336,17 @@ proof. Intent can still be chosen incorrectly by the planner. See the
 [voice setup and limits](../guides/voice-delegation.md) and
 [dated verification record](../plans/voice-delegation-hackathon-plan.md).
 
+### OpenAI-compatible voice planner
+
+Settings → Voice now offers a request service choice alongside Sarvam speech:
+Baseten (the default) or any OpenAI-compatible `/chat/completions` endpoint with
+its own URL, key and model. The voice-only connection never borrows the typed
+chat key, a local endpoint may omit a key, and an unknown saved provider from a
+newer build is dropped instead of blocking settings. The key is stored like the
+other voice credentials and never reaches the window. Covered by a loopback
+round trip, settings validation/persistence tests and the real Settings UI test;
+no real third-party endpoint was exercised.
+
 ## 2.7.1 — 2026-10-26
 
 ### Desktop 2.7.0 startup fix

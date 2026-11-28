@@ -12,7 +12,7 @@ import { BROWSER_EXTENSION_MCP_ID } from '../../desktop/browser-helper/control-p
 
 test('real companion pairs once, submits a form through MCP and reconnects after both process restarts', { timeout: 150_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'ankita-extension-live-')), profile = join(root, 'profile');
-  const extension = resolve('desktop/browser-helper');
+  const extension = resolve('desktop/chatgpt-companion');
   let posts = 0, service, context;
   const server = http.createServer((req, res) => {
     if (req.url === '/posted') { posts++; res.end('Saved'); return; }
@@ -29,9 +29,10 @@ test('real companion pairs once, submits a form through MCP and reconnects after
   const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   const id = new URL(worker.url()).host;
   const popup = await context.newPage(); await popup.goto(`chrome-extension://${id}/popup.html`);
-  await popup.getByRole('textbox', { name: 'ANKITA pairing code' }).fill(JSON.stringify(service.setup({ control: true })));
-  await popup.getByRole('button', { name: 'Pair with ANKITA', exact: true }).click();
-  await popup.getByText('Connected to Ankita', { exact: true }).waitFor();
+  await popup.locator('.browser-control > summary').click();
+  await popup.getByRole('textbox', { name: 'ANKITA browser pairing code' }).fill(JSON.stringify(service.setup({ control: true })));
+  await popup.getByRole('button', { name: 'Pair browser', exact: true }).click();
+  await popup.getByText('Connected to ANKITA', { exact: true }).waitFor();
   const firstPair = await worker.evaluate(() => chrome.storage.local.get('pairedDesktop'));
   const address = service.address;
   const ensureConnected = async () => {
@@ -59,13 +60,14 @@ test('real companion pairs once, submits a form through MCP and reconnects after
   const workerTarget = targetInfos.find(target => target.type === 'service_worker' && target.url === worker.url());
   assert.ok(workerTarget);
   await cdp.send('Target.closeTarget', { targetId: workerTarget.targetId });
-  await popup.reload(); await popup.getByText('Connected to Ankita', { exact: true }).waitFor(); await waitConnected();
+  await popup.reload(); await popup.locator('.browser-control > summary').click();
+  await popup.getByText('Connected to ANKITA', { exact: true }).waitFor(); await waitConnected();
   await check({ action: 'snapshot' });
   assert.equal(posts, 2, 'worker restart preserves tab ownership without replay');
   await mcp.disconnect(BROWSER_EXTENSION_MCP_ID); await service.close();
   service = await new CompanionCapture(options).start();
   assert.equal(service.address, address);
-  await popup.getByText('Connected to Ankita', { exact: true }).waitFor();
+  await popup.getByText('Connected to ANKITA', { exact: true }).waitFor();
   await waitConnected();
   const currentWorker = context.serviceWorkers().find(item => item.url().startsWith(`chrome-extension://${id}/`));
   assert.deepEqual(await currentWorker.evaluate(() => chrome.storage.local.get('pairedDesktop')), firstPair);
@@ -73,21 +75,22 @@ test('real companion pairs once, submits a form through MCP and reconnects after
   await context.close(); context = await launch();
   const restartedWorker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   const restoredPopup = await context.newPage(); await restoredPopup.goto(`chrome-extension://${id}/popup.html`);
-  await restoredPopup.getByText('Connected to Ankita', { exact: true }).waitFor();
+  await restoredPopup.locator('.browser-control > summary').click();
+  await restoredPopup.getByText('Connected to ANKITA', { exact: true }).waitFor();
   assert.deepEqual(await restartedWorker.evaluate(() => chrome.storage.local.get('pairedDesktop')), firstPair);
   assert.equal(service.browserStatus().connected, true);
   assert.equal(posts, 2, 'browser restart must not replay the published post');
-  await restoredPopup.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await restoredPopup.getByRole('button', { name: 'Disconnect browser', exact: true }).click();
   await restoredPopup.getByText('Connection paused', { exact: true }).waitFor();
   assert.equal(service.browserStatus().paused, true);
   await service.pauseBrowser(false);
   await restartedWorker.evaluate(async () => { await chrome.alarms.create('ankita-browser-reconnect', { when: Date.now() + 100 }); });
-  await restoredPopup.getByText('Connected to Ankita', { exact: true }).waitFor();
+  await restoredPopup.getByText('Connected to ANKITA', { exact: true }).waitFor();
   assert.equal(service.browserStatus().connected, true);
   await service.revokeBrowser();
   try { await restoredPopup.getByText('Browser access removed. Pair with Ankita again.', { exact: true }).waitFor(); }
-  catch (error) { console.log('REVOCATION_DIAGNOSTIC', await restoredPopup.evaluate(async () => ({ status: await chrome.runtime.sendMessage({ type: 'ankita-browser-status' }), text: document.querySelector('#connection').textContent }))); throw error; }
-  assert.equal(await restoredPopup.getByRole('textbox', { name: 'ANKITA pairing code' }).isVisible(), true);
+  catch (error) { console.log('REVOCATION_DIAGNOSTIC', await restoredPopup.evaluate(async () => ({ status: await chrome.runtime.sendMessage({ type: 'ankita-browser-status' }), text: document.querySelector('#browser-connection').textContent }))); throw error; }
+  assert.equal(await restoredPopup.getByRole('textbox', { name: 'ANKITA browser pairing code' }).isVisible(), true);
   assert.equal(service.browserStatus().paired, false);
   console.log('EXTENSION_LIVE_OK: one pairing; DOM post and Enter post exactly once each; screenshot; worker/desktop/browser restarts; cross-surface pause/resume; revoke recovery.');
 });
