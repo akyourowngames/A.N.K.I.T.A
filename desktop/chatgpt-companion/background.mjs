@@ -52,8 +52,13 @@ export async function ensureTarget(current, targetUrl, { bind = true } = {}) {
         js: wire.pageAdapterFiles, world: MAIN_WORLD, runAt: 'document_start', persistAcrossSessions: false }]);
       observedPath = null;
     }
-    const window = await chrome.windows.create({ url: targetUrl, ...wire.windowBounds, focused: false, type: 'popup' });
-    selected = window.tabs?.[0];
+    // Match CoS: create the new ChatGPT tab in the current window. A separate
+    // popup window is both less visible and less reliable from an MV3 worker.
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const windowId = Number.isInteger(active?.windowId) ? active.windowId : candidates.find(tab => Number.isInteger(tab.windowId))?.windowId;
+    selected = Number.isInteger(windowId) && chrome.tabs.create
+      ? await chrome.tabs.create({ url: targetUrl, windowId, active: false })
+      : (await chrome.windows.create({ url: targetUrl, type: 'normal', focused: false })).tabs?.[0];
     if (!selected?.id) throw new Error('Chrome did not return the owned ChatGPT tab');
     current.targetUrl = targetUrl; current.targetTabId = selected.id;
     await chrome.storage.session.set({ [SESSION_KEY]: current });
@@ -163,7 +168,8 @@ async function reportChatList(current, nonce, binding) {
 }
 export function companionPollDelay(status, config = wire) {
   const active = Boolean(status?.operation || status?.readback || status?.stopOperation || status?.stopReadback ||
-    (config.chatListNonceField && status?.[config.chatListNonceField]) || (config.openChatUrlField && status?.[config.openChatUrlField]));
+    (config.chatListNonceField && status?.[config.chatListNonceField]) || (config.openChatUrlField && status?.[config.openChatUrlField]) ||
+    (config.workerTargetField && status?.[config.workerTargetField]));
   return active ? config.activePollMs : config.pollMs;
 }
 async function readTick() {

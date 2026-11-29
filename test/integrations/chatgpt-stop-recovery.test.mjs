@@ -9,6 +9,7 @@ import { BrowserOperationStore } from '../../src/integrations/chatgpt-browser/op
 import { BrowserDelivery } from '../../src/integrations/chatgpt-browser/delivery.mjs';
 import { ChatGptRuntime } from '../../src/integrations/chatgpt-browser/runtime.mjs';
 import { browserWire } from '../../services/chatgpt-bridge/config.mjs';
+import { chatgptHasPendingReply } from '../../desktop/shared/chatgpt-browser.mjs';
 import { ToolHost } from '../../src/core/tool-host.mjs';
 import { killTree } from '../../tools/shared/_job-tree.mjs';
 import { waitForExit } from '../../tools/shared/_jobs.mjs';
@@ -81,24 +82,27 @@ test('runtime cancellation fences first, cancels only owned tools and leaves the
   assert.equal(toolsStopped, 1); assert.equal(browserClosed, 0);
 });
 
-test('runtime retains remote Stop status after the cancelled Send settles and requires confirmation before a new Send', async t => {
+test('runtime stops locally and a new Send gets fresh custody without waiting for remote Stop', async t => {
   const { store, delivery } = await fixture(t);
-  let renewals = 0;
-  const runtime = new ChatGptRuntime({ store, delivery, bridge: { view: () => ({ status: 'ready', binding, models: [] }),
-    renewBinding: async () => { renewals++; } } });
+  let renewals = 0, current = binding;
+  const fresh = { ...binding, leaseId: crypto.randomUUID(), epoch: crypto.randomUUID() };
+  const runtime = new ChatGptRuntime({ store, delivery, bridge: { view: () => ({ status: 'ready', binding: current, models: [] }),
+    renewBinding: async () => { renewals++; current = fresh; return fresh; } } });
   delivery.onEvent = event => runtime.deliveryEvent(event);
   const sending = runtime.send({ threadId: binding.threadId, text: 'owned runtime Stop question' }); void sending.catch(() => {});
   await new Promise(resolve => setImmediate(resolve));
   const operation = (await store.list(binding)).find(row => row.text === 'owned runtime Stop question');
   await store.claim(operation.id, binding); await store.dispatch(operation.id, binding, { baselineUserIds: [] }); await delivery.receipt(operation.id, binding, receipt);
   await runtime.cancel(binding.threadId); await assert.rejects(sending, /cancel/i);
-  assert.equal(runtime.view().remoteStop, 'pending');
-  await assert.rejects(runtime.send({ threadId: binding.threadId, text: 'next explicit question' }), /Stop.*confirm|confirm.*Stop/i);
-  assert.equal(renewals, 0);
-  const stop = await store.stopCommand(binding);
-  await store.authorizeStop(stop.id, binding, receipt); await delivery.observeStop(stop.id, binding, { receipt, confirmed: true });
-  assert.equal(runtime.view().remoteStop, 'confirmed');
-  assert.equal(await runtime.waitForStop(binding, 1), true);
+  assert.equal(runtime.view().remoteStop, 'pending', 'the remote Stop is still attempted');
+  assert.equal(chatgptHasPendingReply(runtime.view()), false, 'an unconfirmed local Stop no longer freezes the owner');
+
+  const next = runtime.send({ threadId: binding.threadId, text: 'next explicit question' }); void next.catch(() => {});
+  for (let attempt = 0; attempt < 20 && !(await store.list(fresh)).length; attempt++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(renewals, 1, 'the new Send starts a fresh epoch immediately');
+  assert.equal((await store.list(fresh)).length, 1);
+  assert.equal((await store.list(binding)).find(row => row.id === operation.id).outcome, 'stopped');
+  await runtime.cancel(binding.threadId); await assert.rejects(next, /cancel/i);
 });
 
 test('explicit Send after a local-only Stop creates fresh custody without replaying stopped operations', async t => {

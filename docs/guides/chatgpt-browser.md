@@ -186,8 +186,10 @@ temporary Cloudflare tunnel for this product path.
 Stop records cancellation before another Send or action can be admitted. It
 cancels owned tools and commands and ends the pointer session. ANKITA leaves
 your Chrome and user apps open. Its native ChatGPT Stop targets only the
-owned reply. **Waiting for Stop confirmation** means the selected chat has
-not supplied a confirmed terminal receipt yet; keep the tab open and check it.
+owned reply and is best-effort. ANKITA no longer waits for a Stop confirmation
+before letting you continue: if ChatGPT still shows a Stop button, press it in
+the chat. Your next message starts a fresh send epoch; if ChatGPT is still
+generating, it refuses that message instead of running two answers.
 
 Attachments use the existing desktop size and type limits. Extracted documents
 are uploaded as named text files, with page images when available. ANKITA waits
@@ -205,10 +207,11 @@ remembered port or secure storage is unavailable, open the selected browser agai
 Disconnect is remembered and requires an explicit new connection.
 
 Recovery also updates while ANKITA stays open. Observing the same chat keeps
-its original reply. Before choosing a different chat, resume the unsettled
-reply or finish Stop confirmation. If the selected tab temporarily disappears,
-ANKITA keeps its receipt and waits for that same tab instead of losing it.
-Clear removes the local chat and checklist without forgetting action receipts.
+its original reply. After a local Stop you can switch chats immediately; an
+accepted but unfinished reply still offers **Read reply**. If the selected tab
+temporarily disappears, ANKITA keeps its receipt and waits for that same tab
+instead of losing it. Clear removes the local chat and checklist without
+forgetting action receipts.
 
 If ChatGPT briefly shows **Error in message stream** after accepting your
 question, ANKITA keeps reading that exact reply. A later completed answer can

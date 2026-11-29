@@ -31,9 +31,9 @@ async function paired(extraConfig = {}, delivery) {
 }
 
 test('an active Send, reply or Stop polls at the fast cadence while idle stays slow', () => {
-  const config = { pollMs: 2000, activePollMs: 250, chatListNonceField: 'chatListNonce', openChatUrlField: 'openChatUrl' };
+  const config = { pollMs: 2000, activePollMs: 250, chatListNonceField: 'chatListNonce', openChatUrlField: 'openChatUrl', workerTargetField: 'workerTargetUrl' };
   for (const live of [{ operation: {} }, { readback: {} }, { stopOperation: {} }, { stopReadback: {} },
-    { chatListNonce: 'nonce' }, { openChatUrl: 'https://chatgpt.com/c/id' }])
+    { chatListNonce: 'nonce' }, { openChatUrl: 'https://chatgpt.com/c/id' }, { workerTargetUrl: 'https://chatgpt.com/#ankita-opening=id' }])
     assert.equal(companionPollDelay(live, config), 250);
   assert.equal(companionPollDelay({ binding: {}, operation: null, readback: null }, config), 2000);
 });
@@ -253,7 +253,7 @@ test('Observe on the same selected chat preserves in-flight custody and imports 
   } finally { await bridge.close(); }
 });
 
-test('changing the selected chat refuses unresolved Send and Stop custody, then permits a settled replacement', async () => {
+test('changing the selected chat refuses unresolved Send custody but permits a local Stop immediately', async () => {
   const store = new BrowserOperationStore({ directory: path.join(workspace, crypto.randomUUID()) }), delivery = new BrowserDelivery({ store });
   const bridge = await paired({ modelMode: 'current' }, delivery);
   try {
@@ -271,9 +271,6 @@ test('changing the selected chat refuses unresolved Send and Stop custody, then 
     await delivery.receipt(operation.id, binding, receipt); await delivery.block(binding, 'quota');
     await assert.rejects(bridge.bind(replacement), /Resume|Stop|unresolved/i);
     await delivery.stop(binding);
-    await assert.rejects(bridge.bind(replacement), /Stop|confirm/i);
-    const stop = await store.stopCommand(binding); await store.authorizeStop(stop.id, binding, receipt);
-    await delivery.observeStop(stop.id, binding, { receipt, confirmed: true });
     const next = await bridge.bind(replacement);
     assert.equal(next.conversationId, otherConversation); assert.notEqual(next.epoch, binding.epoch);
     assert.equal((await store.get(operation.id)).outcome, 'stopped');
@@ -315,8 +312,12 @@ test('binding replacement and Send admission serialize so a concurrent question 
     const runtime = new ChatGptRuntime({ bridge, store, delivery });
     let entered, release;
     const checking = new Promise(resolve => { entered = resolve; }), paused = new Promise(resolve => { release = resolve; });
-    const original = store.stopCommand.bind(store);
-    store.stopCommand = async owner => { entered(); await paused; return original(owner); };
+    const originalCanReplace = delivery.canReplaceBinding.bind(delivery);
+    let pausedOnce = false;
+    delivery.canReplaceBinding = async owner => {
+      if (!pausedOnce) { pausedOnce = true; entered(); await paused; }
+      return originalCanReplace(owner);
+    };
     const replacement = bridge.bind({ browserId, tabId: 2, conversationId: otherConversation, ...config }); void replacement.catch(() => {});
     await checking;
     const sending = runtime.send({ threadId: config.threadId, text: 'do not strand this concurrent question' }); void sending.catch(() => {});
@@ -566,14 +567,15 @@ test('Chrome companion reuses an existing conversation tab but gives a worker op
     openingId: new URLSearchParams(new URL(tab.url).hash.slice(1)).get(OPENING_FRAGMENT_KEY),
     homeTab: new URL(tab.url).pathname === '/' });
   try {
-    let tab = { id: 17, url: parentUrl, title: 'ChatGPT', active: true }, tabs = [tab], createdWindows = 0, bound = null;
+    let tab = { id: 17, url: parentUrl, title: 'ChatGPT', active: true, windowId: 3 }, tabs = [tab], createdTabs = 0, bound = null;
     globalThis.chrome = {
       tabs: {
         query: async options => options.active ? tabs.filter(item => item.active) : tabs.slice(),
+        create: async options => { createdTabs++; const child = { id: 18, url: options.url, title: 'Worker', active: false, windowId: options.windowId }; tabs.push(child); return child; },
         update: async (id, change) => { const item = tabs.find(row => row.id === id); item.url = change.url; return item; },
         get: async id => tabs.find(row => row.id === id),
       },
-      windows: { create: async options => { createdWindows++; const child = { id: 18, url: options.url, title: 'Worker', active: false }; tabs.push(child); return { tabs: [child] }; } },
+      windows: { create: async options => { throw new Error(`unexpected window create ${options.url}`); } },
       storage: { session: { set: async () => {} } }, scripting: {},
     };
     globalThis.fetch = async (input, init) => {
@@ -583,13 +585,13 @@ test('Chrome companion reuses an existing conversation tab but gives a worker op
     };
 
     await ensureTarget({ address: 'http://127.0.0.1', key: 'test-key', browserId, targetUrl: null, targetTabId: null }, conversationTarget);
-    assert.equal(createdWindows, 0, 'an already open conversation tab is reused');
+    assert.equal(createdTabs, 0, 'an already open conversation tab is reused');
     assert.equal(tab.url, conversationTarget);
     assert.equal(bound.conversationId, existingConversation);
 
-    tab = { id: 17, url: parentUrl, title: 'ChatGPT', active: true }; tabs = [tab]; createdWindows = 0; bound = null;
+    tab = { id: 17, url: parentUrl, title: 'ChatGPT', active: true, windowId: 3 }; tabs = [tab]; createdTabs = 0; bound = null;
     await ensureTarget({ address: 'http://127.0.0.1', key: 'test-key', browserId, targetUrl: null, targetTabId: null }, openingTarget);
-    assert.equal(createdWindows, 1, 'a worker opening gets its own new ChatGPT tab');
+    assert.equal(createdTabs, 1, 'a worker opening gets its own new ChatGPT tab');
     assert.equal(tab.url, parentUrl, 'the parent conversation tab is never reused or navigated');
     assert.equal(bound.openingId, openingId);
     assert.equal(bound.tabId, 18);

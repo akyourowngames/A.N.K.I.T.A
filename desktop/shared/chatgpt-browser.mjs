@@ -8,7 +8,7 @@ export const CHATGPT_BROWSER_CHOICES = Object.freeze([
   { id: CHATGPT_BROWSER_MODES.chrome, label: 'My Chrome', action: 'Use my Chrome', icon: 'browser', detail: 'Use the Chrome profile you already signed into. Companion needed once.' },
 ]); // One vocabulary for browser choices in Settings.
 export const CHATGPT_CHROME_SETUP_MESSAGE = 'In ANKITA, open Settings → Providers, choose My Chrome, then click Use my Chrome. Keep this Chrome profile open.'; // The companion cannot discover the internal-only ANKITA window.
-export const chatgptHasPendingReply = state => Boolean(state?.replying || state?.recoverable?.length || (state?.remoteStop && state.remoteStop !== 'confirmed')); // Unimported or stopped-but-unconfirmed work must remain with its original teammate.
+export const chatgptHasPendingReply = state => Boolean(state?.replying || state?.recoverable?.length); // Local Stop unblocks the owner; only live or recoverable work stays with its teammate.
 export const CHATGPT_CONNECTION_CHANGED = 'chatgpt-connection-changed';
 export const CHATGPT_CURRENT_MODEL_LABEL = 'Current ChatGPT model'; // Honest display label, never a fabricated provider model ID.
 export const CHATGPT_PROFILE_DIRECTORY = 'chatgpt-browser'; // App-owned profile subdirectory; host discovers its parent.

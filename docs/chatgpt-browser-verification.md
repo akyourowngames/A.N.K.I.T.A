@@ -110,6 +110,33 @@ Chrome, worker launch in that account, the packaged Electron app, and non-Window
 installers. Native image widgets that ChatGPT does not include in reply Markdown
 remain outside the text reader; the product shows no invented picture for them.
 
+### Worker tabs and local-first Stop — 2026-11-29
+
+The worker panel failed after 15 seconds with no child chat. The cause was in
+`ensureTarget`: an opening target reused the active parent conversation tab,
+then returned without opening anything. CoS instead creates a new ChatGPT tab
+with `chrome.tabs.create` in the current window. ANKITA now does the same:
+a worker opening gets its own tab, the parent tab is never navigated, and the
+worker-target poll runs at the 250 ms active cadence. A worker that still fails
+now shows its actual error in the panel and the parent receipt instead of only
+“could not finish.”
+
+The same pass changed Stop to local-first behavior. A Stop can be dispatched to
+ChatGPT but its terminal confirmation may never arrive. Previously that blocked
+switching chats and sending. Now local Stop settles the owned turn immediately,
+the provider does not show pending work for an unconfirmed remote Stop, and the
+next Send obtains a fresh epoch. If ChatGPT is still generating, its composer
+refuses the message, so two generations cannot be started. The old remote Stop
+remains best-effort; the UI says to press Stop in ChatGPT if it still shows.
+
+Verification: `chatgpt-companion.test.mjs` **37/37** including “worker opening
+gets its own tab” and local Stop replacement; `chatgpt-stop-recovery.test.mjs`
+**12/12** including “new Send gets fresh custody without waiting for remote
+Stop”; `chatgpt-browser.test.mjs` **35/35** including worker failure reasons;
+`chatgpt-connection-ui.test.mjs` **1/1** including an unconfirmed Stop not
+freezing the provider. The packaged app was not rebuilt; the user tests through
+`npm run desktop:dev`.
+
 ### Existing-chat-only picker and all-chat list — 2026-11-28
 
 The user's screenshots showed ANKITA claiming Research desk had

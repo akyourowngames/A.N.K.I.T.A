@@ -56,8 +56,9 @@ export class ChatGptRuntime {
     if ((await this.store.list(binding)).some(row => [OPERATION_OUTCOMES.claimed, OPERATION_OUTCOMES.dispatched, OPERATION_OUTCOMES.accepted, OPERATION_OUTCOMES.uncertain].includes(row.outcome)))
       throw new Error('Resume the unresolved browser reply before sending another message. It will not be sent again.');
     if (await this.store.isStopped(binding)) {
-      const stop = await this.store.stopCommand(binding);
-      if (stop && stop.phase !== STOP_PHASES.confirmed) throw new Error('Wait for native Stop confirmation before sending another message. Check the selected chat if it remains unconfirmed.');
+      // Stop is local-first. Do not freeze the owner waiting for a native Stop
+      // receipt; the next Send uses a fresh epoch and will be refused by the
+      // page composer if ChatGPT is still generating.
       const renewed = await this.bridge.renewBinding(binding);
       const deadline = Date.now() + OBSERVATION_MAX_AGE_MS;
       while (Date.now() < deadline) {
