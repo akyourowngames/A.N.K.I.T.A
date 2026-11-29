@@ -49,7 +49,7 @@ test('exact conversation handoff joins the later input_message request ID before
   assert.deepEqual(ids(), [requestId]);
   assert.equal(JSON.stringify(context.AnkitaRequestOrigins.requestIds(binding)).includes('private'), false);
 });
-test('an opening retains passive first-turn request metadata until its exact user receipt confirms the real chat', async t => {
+test('an owned opening exposes only its own first-turn request metadata once the new chat is on screen', async t => {
   const tool = { author: { role: 'tool', name: 'api_tool.call_tool' }, metadata: { request_id: requestId,
     invoked_resource: { resource_uri: '/asdk_app_owned/link_owned/read_file', app_name: 'ANKITA Proof' } } };
   const { context, location } = page(t, () => Promise.resolve(response(handoff + input + sse({ message: tool }))));
@@ -60,8 +60,13 @@ test('an opening retains passive first-turn request metadata until its exact use
   assert.equal(context.AnkitaRequestOrigins.bind(opening, browserWire), true);
   await context.fetch('/backend-api/f/conversation', { method: 'POST' });
   await new Promise(resolve => setTimeout(resolve, 30));
-  assert.deepEqual(JSON.parse(JSON.stringify(context.AnkitaRequestOrigins.requestIds(opening))), [], 'pending metadata cannot grant a native tool request before chat adoption');
+  assert.deepEqual(JSON.parse(JSON.stringify(context.AnkitaRequestOrigins.requestIds(opening))), [], 'no request ownership on the blank home before the real chat is on screen');
   location.pathname = '/c/' + conversationId; location.hash = '';
+  assert.deepEqual(JSON.parse(JSON.stringify(context.AnkitaRequestOrigins.requestIds(opening))), [requestId],
+    'the owned opening can resolve its own tool call while the exact user receipt is still pending');
+  assert.deepEqual(JSON.parse(JSON.stringify(context.AnkitaRequestOrigins.appSightings(opening))), [
+    { requestId, appId: 'asdk_app_owned', appName: 'ANKITA Proof', toolName: 'read_file' },
+  ]);
   const adopted = { ...opening, conversationId };
   assert.equal(context.AnkitaRequestOrigins.bind(adopted, browserWire), true);
   assert.deepEqual(JSON.parse(JSON.stringify(context.AnkitaRequestOrigins.requestIds(adopted))), [requestId]);

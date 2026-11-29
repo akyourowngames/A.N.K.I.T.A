@@ -110,6 +110,32 @@ Chrome, worker launch in that account, the packaged Electron app, and non-Window
 installers. Native image widgets that ChatGPT does not include in reply Markdown
 remain outside the text reader; the product shows no invented picture for them.
 
+### Worker tool ownership — 2026-11-29
+
+With the worker tab opening, ChatGPT reached ANKITA but the worker's tool calls
+failed with `Request owner is unavailable`. The tunnel was alive; the MCP
+gateway had no request owner. The request-origins adapter deliberately withheld
+a blank opening's first-turn request IDs until the host adopted the real chat.
+A worker still in that opening therefore had no request ID to match even after it
+started calling ANKITA tools.
+
+Fixes:
+
+- An owned opening now exposes its own first-turn request IDs and app sightings
+  once the real `/c/<id>` is on screen and the delivery reader says its Send is
+  active. Blank-home history is still withheld.
+- Adopting the real conversation keeps the observed owner records instead of
+  clearing them, so a worker tool call in flight across adoption still resolves.
+- The worker tab is created with `chrome.tabs.create` in the current Chrome
+  window, matching CoS, and worker-target polling uses the 250 ms active cadence.
+- Worker failures show their actual host error in the panel and parent receipt.
+
+Verification: `chatgpt-request-origins.test.mjs` **10/10** including opening
+request exposure; `chatgpt-tool-ownership.test.mjs` **8/8** including owner
+preservation across adoption; companion/stop/browser suites **102/102**;
+provider UI **1/1**; live merged extension **1/1**; `tsc --noEmit` passed.
+No packaged app was rebuilt; the user tests through `npm run desktop:dev`.
+
 ### Worker tabs and local-first Stop — 2026-11-29
 
 The worker panel failed after 15 seconds with no child chat. The cause was in

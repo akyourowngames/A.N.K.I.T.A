@@ -94,7 +94,7 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
     if (!operation?.dispatchedAt || !sameBinding(operation.binding, binding) || typeof receipt?.conversationId !== 'string' || !CONVERSATION_PATTERN.test('/c/' + receipt.conversationId) ||
         !opaque(receipt.userMessageId) || !opaque(receipt.turnId) || operation.baselineUserIds?.includes(receipt.userMessageId)) return false;
     binding = Object.freeze({ ...binding, conversationId: receipt.conversationId });
-    owners.bind(binding); if (!activeWorker) await persist(); return true;
+    owners.bind(binding, { preserve: true }); if (!activeWorker) await persist(); return true;
   });
   const adoptOpeningConversation = (owner, conversationId) => admitBinding(async () => {
     if (disconnected || closing || !sameBinding(owner, binding) || !binding.openingId) return false;
@@ -103,7 +103,7 @@ export async function createCompanionBridge({ config, secrets, store, onObservat
     const pending = await delivery?.readback(binding);
     if (!pending?.dispatchedAt) return false; // Only an owned, already-clicked Send may advance a blank opening.
     binding = Object.freeze({ ...binding, conversationId });
-    owners.bind(binding); if (!activeWorker) await persist(); return true;
+    owners.bind(binding, { preserve: true }); if (!activeWorker) await persist(); return true;
   });
   const active = new Set(); let closing = false, server;
   const view = () => {

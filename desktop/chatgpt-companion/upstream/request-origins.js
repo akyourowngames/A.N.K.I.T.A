@@ -3,7 +3,7 @@
  */
 var AnkitaRequestOrigins = (() => {
   'use strict';
-  const VERSION = 2; // Observer revision; a first-turn opening holds metadata until its real conversation is confirmed.
+  const VERSION = 3; // Observer revision: owned opening Sends expose their own request IDs before chat adoption.
   const prior = globalThis.AnkitaRequestOrigins;
   if (prior?.version === VERSION && prior.refresh?.() === true) return prior;
   prior?.dispose?.();
@@ -226,6 +226,12 @@ var AnkitaRequestOrigins = (() => {
     }
     return true;
   }
+  function pendingForOpening() {
+    if (!(owner?.conversationId === null && owner?.openingId)) return [];
+    if (globalThis[config?.deliveryGlobal]?.openingActive?.(owner, config) !== true) return [];
+    const currentId = location.pathname.match(new RegExp(config.conversationPattern, 'i'))?.[1] ?? null;
+    return currentId ? pendingOrigins.filter(origin => origin.conversationId === currentId) : [];
+  }
   function bind(binding, wire) {
     if (!active || !opaque(binding?.leaseId) || !opaque(binding?.epoch) || !Number.isSafeInteger(binding?.tabId) ||
         !(CONVERSATION.test(binding?.conversationId ?? '') || (binding?.conversationId === null && opaque(binding?.openingId)))) return false;
@@ -242,8 +248,16 @@ var AnkitaRequestOrigins = (() => {
   const hide = () => { reset(); owner = null; };
   globalThis.addEventListener?.('pagehide', hide);
   return { version: VERSION, bind, refresh,
-    requestIds(binding) { if (!current(binding)) { reset(); return []; } return [...origins.keys()]; },
-    appSightings(binding) { if (!current(binding)) { reset(); return []; } return [...sightings.values()]; },
+    requestIds(binding) {
+      if (!current(binding)) { reset(); return []; }
+      const held = pendingForOpening();
+      return held.length ? [...new Set(held.flatMap(origin => origin.requestIds))].slice(0, MAX_ORIGINS) : [...origins.keys()];
+    },
+    appSightings(binding) {
+      if (!current(binding)) { reset(); return []; }
+      const held = pendingForOpening();
+      return [...(held.length ? held.flatMap(origin => origin.appSightings ?? []) : [...sightings.values()])].slice(0, MAX_ORIGINS);
+    },
     dispose() {
       active = false; reset(); owner = null;
       for (const socket of [...sockets.keys()]) removeSocket(socket);
