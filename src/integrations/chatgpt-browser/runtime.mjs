@@ -9,6 +9,17 @@ import { validateMentionNames, APP_MENTION_ERRORS, APP_TAG_REJECTION_CODE } from
 
 const stopKey = binding => `${binding.threadId}:${binding.epoch}`;
 const SEND_ACCEPT_TIMEOUT_MESSAGE = 'ChatGPT did not confirm that your message was received. Check the selected chat; ANKITA will not send it again automatically.';
+const SEND_REJECTION_MESSAGES = Object.freeze({
+  'page-busy': 'ChatGPT is still busy in the selected chat. Stop its generation or wait for it to finish.',
+  'human-attachments': 'ChatGPT has an attachment or draft in the composer that blocked sending.',
+  'draft-unavailable': 'ANKITA could not place the message in the selected ChatGPT editor.',
+  'control-pending': 'ChatGPT did not enable its Send button in time. Check the selected chat and try again.',
+  'upload-unconfirmed': 'ChatGPT did not confirm the attachment upload.',
+  'page-unavailable': 'The selected ChatGPT page is not ready. Open it and try again.',
+  'authorization-spent': 'This message was already authorized once and will not be clicked again.',
+  'dispatch-unconfirmed': 'ChatGPT did not confirm the Send click. Check the selected chat before trying again.',
+  'delivery-uncertain': 'ChatGPT did not confirm what happened after Send. It will not be sent again automatically.',
+}); // Fixed companion reasons only; no page text.
 
 /** Browser conversation only: no API client or competing Agent loop. */
 export class ChatGptRuntime {
@@ -147,11 +158,12 @@ export class ChatGptRuntime {
       }
       if (event.type === 'rejected' || event.type === 'uncertain') {
         const known = APP_MENTION_ERRORS[event.reason];
-        const error = new Error(known ?? (event.type === 'uncertain'
+        const message = known ?? SEND_REJECTION_MESSAGES[event.reason] ?? (event.type === 'uncertain'
           ? 'ChatGPT delivery could not be confirmed. The message may have been sent and will not be sent again.'
-          : 'ChatGPT did not accept this message. Check its editor and connection before trying again.'));
+          : 'ChatGPT did not accept this message. Check its editor and connection before trying again.');
+        const error = new Error(message);
         if (event.type === 'rejected' && known) { error.code = APP_TAG_REJECTION_CODE; error.reason = event.reason; }
-        owner.reject(error);
+        error.reason = event.reason; owner.reject(error);
       }
     }
     if (event.type !== 'progress') await this.refreshRecoverable(); // Includes observation-only finals after the active caller has already ended.

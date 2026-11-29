@@ -129,10 +129,14 @@ Fixes:
 - The worker tab is created with `chrome.tabs.create` in the current Chrome
   window, matching CoS, and worker-target polling uses the 250 ms active cadence.
 - Worker failures show their actual host error in the panel and parent receipt.
+- A fresh worker tab now has 20 seconds for its editor/Send control to become
+  ready. Known companion rejection reasons map to specific messages (page busy,
+  draft unavailable, Send not enabled, upload unconfirmed, dispatch uncertain)
+  instead of one generic failure text.
 
 Verification: `chatgpt-request-origins.test.mjs` **10/10** including opening
 request exposure; `chatgpt-tool-ownership.test.mjs` **8/8** including owner
-preservation across adoption; companion/stop/browser suites **102/102**;
+preservation across adoption; companion/send/ownership suites **76/76**;
 provider UI **1/1**; live merged extension **1/1**; `tsc --noEmit` passed.
 No packaged app was rebuilt; the user tests through `npm run desktop:dev`.
 
