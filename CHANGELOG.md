@@ -7,6 +7,11 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+- **Phone security hardening.** Android now requires the scanned computer fingerprint (per-origin pins, no silent system-trust fallback); pairings without one are marked for re-pairing. Per-device request windows and an hourly turn budget return 429; session reads share a 256 KiB newest-first budget; revoked phones get a clear state; watches expire on a timer and release on unwatch; approvals record the answering device.
+- **Phone activity panel.** Settings → Phone shows which sessions each phone is watching, its last poll, counters for messages/approvals/stops/reads, and a short action log containing no message text or tool arguments.
+- **Phone push alerts.** Optional Expo push for approval-needed and finished turns, with assigned/all scope, dedupe, per-device interval and hourly caps, receipt handling, and automatic cleanup of unregistered tokens. See [phone push](docs/phone-push.md).
+- **Phone session browsing.** A paired phone can list every teammate on the desktop, read its recent conversation, watch tool activity and approvals for turns started on either device, send a message, answer an approval, and stop the current turn. This stays on the same LAN HTTPS bridge with the existing per-phone key; a future relay can forward the same requests unchanged. See [phone pairing](docs/guides/phone-pairing.md).
+
 ## [2.7.6] - 2026-11-27
 
 ### Added

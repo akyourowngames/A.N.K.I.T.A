@@ -9,6 +9,7 @@ import { useCopy } from '../lib/clipboard';
 const STATUS_REFRESH_MS = 5000; // Device heartbeat is minute-grained; five seconds keeps the list honest.
 const COUNTDOWN_TICK_MS = 1000;
 const EXPIRED_LABEL = 'Expired';
+const ACTIVITY_LABEL: Record<string, string> = { message: 'Sent a message', approval: 'Answered an approval', stop: 'Stopped a turn', watch: 'Started watching', read: 'Read a session' };
 
 function secondsLeft(expiresAt: string | null | undefined, now: number) {
   if (!expiresAt) return 0;
@@ -237,33 +238,47 @@ export function PhonePairingSettings() {
               <button type="button" className="settings-secondary" disabled={busy === request.requestId} onClick={() => void run(request.requestId, PHONE_PAIRING_ACTIONS.respond, { requestId: request.requestId, approve: false })}>Reject</button>
             </div>
             {!teammates.length && <p className="phone-inline-warning">Create a teammate before approving a phone.</p>}
+            <p className="phone-inline-warning">This phone will be able to read and message every teammate on this computer, and answer any approval.</p>
           </section>;
         })}</div>
       </>}
 
       <h2 className="settings-section-title">Paired phones</h2>
       <section className="settings-panel phone-devices">
-        {snapshot.devices.length ? <div className="phone-device-list">{snapshot.devices.map(device => <div key={device.id} className="phone-device-row">
-          <span className="phone-device-mark"><Icon name="phone" size={17} /></span>
-          <div className="phone-device-copy">
-            <strong>{device.name}</strong>
-            <small>{device.platform} · {device.activeRun ? `Working · ${device.activeRun}` : lastSeenLabel(device.lastSeenAt, now)}</small>
+        {snapshot.devices.length ? <div className="phone-device-list">{snapshot.devices.map(device => <div key={device.id} className="phone-device-block">
+          <div className="phone-device-row">
+            <span className="phone-device-mark"><Icon name="phone" size={17} /></span>
+            <div className="phone-device-copy">
+              <strong>{device.name}</strong>
+              <small>{device.platform} · {device.activeRun ? `Working · ${device.activeRun}` : lastSeenLabel(device.lastSeenAt, now)}</small>
+            </div>
+            <StatusPill tone={device.online ? 'live' : 'idle'}>{device.online ? 'Online' : 'Offline'}</StatusPill>
+            <label className="phone-assign">
+              <span className="sr-only">Teammate for {device.name}</span>
+              <select className="settings-select" value={device.teammateId} onChange={event => void run(`assign-${device.id}`, PHONE_PAIRING_ACTIONS.assign, { deviceId: device.id, teammateId: event.target.value })} disabled={busy === `assign-${device.id}`}>
+                {teammates.map(teammate => <option key={teammate.id} value={teammate.id}>{teammate.name}</option>)}
+                {!teammates.some(teammate => teammate.id === device.teammateId) && <option value={device.teammateId}>{device.teammateName}</option>}
+              </select>
+            </label>
+            {revoking === device.id ? <div className="phone-revoke-confirm">
+              <span>Disconnect and forget this phone?</span>
+              <button type="button" className="settings-secondary" onClick={() => setRevoking(null)}>Keep</button>
+              <button type="button" className="settings-danger" onClick={() => { setRevoking(null); void run(`revoke-${device.id}`, PHONE_PAIRING_ACTIONS.revoke, { deviceId: device.id }); }}>Disconnect</button>
+            </div> : <button type="button" className="settings-secondary phone-revoke" onClick={() => setRevoking(device.id)} disabled={busy === `revoke-${device.id}`}><Icon name="trash" size={14} />Disconnect</button>}
           </div>
-          <StatusPill tone={device.online ? 'live' : 'idle'}>{device.online ? 'Online' : 'Offline'}</StatusPill>
-          <label className="phone-assign">
-            <span className="sr-only">Teammate for {device.name}</span>
-            <select className="settings-select" value={device.teammateId} onChange={event => void run(`assign-${device.id}`, PHONE_PAIRING_ACTIONS.assign, { deviceId: device.id, teammateId: event.target.value })} disabled={busy === `assign-${device.id}`}>
-              {teammates.map(teammate => <option key={teammate.id} value={teammate.id}>{teammate.name}</option>)}
-              {!teammates.some(teammate => teammate.id === device.teammateId) && <option value={device.teammateId}>{device.teammateName}</option>}
-            </select>
-          </label>
-          {revoking === device.id ? <div className="phone-revoke-confirm">
-            <span>Disconnect and forget this phone?</span>
-            <button type="button" className="settings-secondary" onClick={() => setRevoking(null)}>Keep</button>
-            <button type="button" className="settings-danger" onClick={() => { setRevoking(null); void run(`revoke-${device.id}`, PHONE_PAIRING_ACTIONS.revoke, { deviceId: device.id }); }}>Disconnect</button>
-          </div> : <button type="button" className="settings-secondary phone-revoke" onClick={() => setRevoking(device.id)} disabled={busy === `revoke-${device.id}`}><Icon name="trash" size={14} />Disconnect</button>}
+          {device.activity && (device.activity.watching.length > 0 || Object.values(device.activity.counters).some(value => value > 0)) && <div className="phone-activity">
+            <div className="phone-activity-head"><span>Activity</span><small>{device.activity.lastPollAt ? lastSeenLabel(device.activity.lastPollAt, now) : 'No polls yet'}</small></div>
+            <div className="phone-counters">
+              <span className="phone-counter">{device.activity.counters.messages} messages</span>
+              <span className="phone-counter">{device.activity.counters.approvals} approvals</span>
+              <span className="phone-counter">{device.activity.counters.stops} stops</span>
+              <span className="phone-counter">{device.activity.counters.reads} reads</span>
+            </div>
+            {device.activity.watching.length > 0 && <p className="phone-watching">Watching {device.activity.watching.map(item => teammates.find(teammate => teammate.id === item.sessionId)?.name || item.sessionId).join(', ')}</p>}
+          </div>}
         </div>)}</div> : <div className="phone-empty"><Icon name="phone" size={22} /><div><strong>No phones paired</strong><p>Create a pairing code above to add your first phone.</p></div></div>}
-        {snapshot.devices.length > 0 && <p className="phone-footnote">Disconnecting a phone cancels its active request and invalidates its key immediately.</p>}
+        {!!snapshot.activity?.length && <div className="phone-activity-log">{snapshot.activity.slice(-8).reverse().map((entry, index) => <div key={`${entry.at}-${index}`} className="phone-activity-entry"><span>{entry.deviceName}{entry.sessionId ? ` · ${teammates.find(teammate => teammate.id === entry.sessionId)?.name || entry.sessionId}` : ''}</span><small>{ACTIVITY_LABEL[entry.action] || entry.action} · {lastSeenLabel(entry.at, now)}</small></div>)}</div>}
+        {snapshot.devices.length > 0 && <p className="phone-footnote">Disconnecting a phone cancels its active request and invalidates its key immediately. The Ankita phone app can read and message every teammate on this computer; the teammate picker is the default for older phone builds.</p>}
       </section>
     </>}
   </div>;

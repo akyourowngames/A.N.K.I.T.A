@@ -356,7 +356,7 @@ export class DesktopEngine {
     this.turns = new Map();
     this.turnIds = new Map();
     this.approvals = new ApprovalRegistry(event => this.emit({ type: 'approval-request', ...event }),
-      requestId => this.emit({ type: 'approval-resolved', requestId }));
+      (requestId, threadId) => this.emit({ type: 'approval-resolved', requestId, ...(threadId ? { threadId } : {}) }));
     this.secureStore = new SecureStore({ file: credentialFile, safeStorage });
     this.secretHistory = new SecretHistory(this.secureStore);
     // Grant metadata is not secret, so it lives in its own file; the token goes

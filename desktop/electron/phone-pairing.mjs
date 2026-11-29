@@ -7,6 +7,7 @@ import { isIP } from 'node:net';
 import { networkInterfaces, hostname as osHostname } from 'node:os';
 import forge from 'node-forge';
 import QRCode from 'qrcode';
+import { PhonePush } from './phone-push.mjs';
 import { RESUMABLE_TASK_STATES } from '../shared/assistant.mjs';
 import {
   PHONE_PAIRING_PROTOCOL_VERSION, PHONE_PAIRING_ROOT,
@@ -22,6 +23,11 @@ import {
   PHONE_CLIENT_ROOT, PHONE_ROUTES, PHONE_HISTORY_LIMIT, PHONE_HISTORY_CHARS, PHONE_TASK_LIMIT,
   PHONE_TASK_DETAIL_BYTES, PHONE_TASK_DETAIL_ITEMS,
   PHONE_CONTEXT_TITLE_CHARS, PHONE_CONTEXT_TEXT_CHARS, PHONE_CONTEXT_BYTES, PHONE_CONTEXT_TTL_MS, PHONE_CONTEXT_LIMIT, phoneBrowserUrl,
+  PHONE_SESSION_ID_SOURCE, PHONE_SESSION_ID_PATTERN, PHONE_SESSION_LIMIT, PHONE_SESSION_MESSAGE_LIMIT,
+  PHONE_SESSION_TOOL_LIMIT, PHONE_SESSION_TRANSCRIPT_CHARS, MAX_SESSION_EVENTS, SESSION_WATCH_TTL_MS,
+  MAX_SESSION_WATCHERS, MAX_WATCHERS_PER_DEVICE, WATCH_SWEEP_MS, PHONE_SESSION_READ_BYTES,
+  PHONE_SESSION_PENDING_LIMIT, DEVICE_RATE_WINDOW_MS, DEVICE_RATE_LIMITS, DEVICE_TURN_WINDOW_MS,
+  DEVICE_TURNS_PER_WINDOW, DEVICE_ACTIVITY_LIMIT, EMIT_DEBOUNCE_MS, PUSH_FILE,
 } from '../shared/phone-pairing.mjs';
 
 const CONFIG_VERSION = 1; // On-disk pairing configuration schema.
@@ -32,6 +38,7 @@ const TLS_KEY_BITS = 2048; // RSA key size for the local certificate authority a
 const TLS_VALIDITY_DAYS = 3650; // Long-lived local CA; the phone owner installs it explicitly.
 const TLS_RENEW_BEFORE_MS = 30 * 24 * 60 * 60 * 1000; // Regenerate the leaf a month before expiry.
 const IPV4_FAMILY = 4;
+const IPV4_FAMILY_NAME = 'IPv4'; // os.networkInterfaces reports the family as a string on current Node.
 const PRIVATE_IPV4 = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/;
 const VIRTUAL_INTERFACE = /vethernet|virtualbox|vmware|hyper-v|loopback|tailscale|zerotier|docker|wsl/i;
 const DNS_SAN = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i;
@@ -53,6 +60,12 @@ const RUN_ROUTE = new RegExp(`^${ROUTE_RUNS}/(${UUID_SOURCE})$`, 'i');
 const APPROVAL_ROUTE = new RegExp(`^${ROUTE_RUNS}/(${UUID_SOURCE})/approvals/(${UUID_SOURCE})$`, 'i');
 const TASK_RESUME_ROUTE = new RegExp(`^${PHONE_ROUTES.tasks}/(${UUID_SOURCE})/resume$`, 'i');
 const CONTEXT_ROUTE = new RegExp(`^${PHONE_ROUTES.context}/(${UUID_SOURCE})$`, 'i');
+const ROUTE_SESSIONS = PHONE_ROUTES.sessions;
+const SESSION_ROUTE = new RegExp(`^${ROUTE_SESSIONS}/(${PHONE_SESSION_ID_SOURCE})$`);
+const SESSION_EVENTS_ROUTE = new RegExp(`^${ROUTE_SESSIONS}/(${PHONE_SESSION_ID_SOURCE})/events$`);
+const SESSION_MESSAGES_ROUTE = new RegExp(`^${ROUTE_SESSIONS}/(${PHONE_SESSION_ID_SOURCE})/messages$`);
+const SESSION_STOP_ROUTE = new RegExp(`^${ROUTE_SESSIONS}/(${PHONE_SESSION_ID_SOURCE})/stop$`);
+const SESSION_APPROVAL_ROUTE = new RegExp(`^${ROUTE_SESSIONS}/(${PHONE_SESSION_ID_SOURCE})/approvals/(${UUID_SOURCE})$`, 'i');
 const CLIENT_DIRECTORY = new URL('../phone-client/', import.meta.url); // Packaged alongside this service.
 const CLIENT_ASSETS = new Map([
   [PHONE_CLIENT_ROOT, { file: new URL('index.html', CLIENT_DIRECTORY), type: 'text/html; charset=utf-8' }],
@@ -83,7 +96,7 @@ export function lanAddresses(interfaces = networkInterfaces()) {
   const physical = [], other = [];
   for (const [name, entries] of Object.entries(interfaces || {})) {
     for (const entry of entries || []) {
-      if (entry.internal || Number(entry.family) !== IPV4_FAMILY || entry.address.startsWith('169.254.')) continue;
+      if (entry.internal || (entry.family !== IPV4_FAMILY_NAME && Number(entry.family) !== IPV4_FAMILY) || entry.address.startsWith('169.254.')) continue;
       (VIRTUAL_INTERFACE.test(name) ? other : physical).push(entry.address);
     }
   }
@@ -175,6 +188,12 @@ export class PhonePairing {
     this.pendingTimers = new Map();
     this.devices = [];
     this.runs = new Map();
+    this.sessionWatchers = new Map();
+    this.rateLimits = new Map();
+    this.activity = [];
+    this.emitTimer = null;
+    this.watchTimer = null;
+    this.push = null;
     this.contextPreviews = new Map();
     this.saveTail = Promise.resolve();
     this.lastSeenWrites = new Map();
@@ -297,6 +316,22 @@ export class PhonePairing {
       this.port = this.server.address().port;
       await this.#saveConfig();
       this.state = PAIRING_STATE.READY;
+      this.watchTimer = setInterval(() => this.#sweepWatchers(), WATCH_SWEEP_MS);
+      this.watchTimer.unref?.();
+      this.push = new PhonePush({
+        file: path.join(path.dirname(this.devicesFile), PUSH_FILE),
+        engine: this.engine,
+        teammates: () => this.#teammates(),
+        deviceFor: id => this.devices.find(item => item.id === id),
+        watching: (deviceId, sessionId) => {
+          const watcher = this.sessionWatchers.get(`${deviceId}:${sessionId}`);
+          return Boolean(watcher && this.now() - watcher.lastPollAt < DEVICE_ONLINE_WINDOW_MS);
+        },
+        computer: this.hostname,
+        now: this.now,
+      });
+      this.push.attach();
+      this.emitChanged();
     } catch (error) {
       this.state = PAIRING_STATE.ERROR;
       this.error = this.#clean(error.message || String(error), 240);
@@ -323,8 +358,14 @@ export class PhonePairing {
 
   async close({ keepClosed = false } = {}) {
     this.closed = !keepClosed;
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchTimer = null;
+    if (this.emitTimer) clearTimeout(this.emitTimer);
+    this.emitTimer = null;
+    this.push?.close();
     for (const run of this.runs.values()) this.#cancelRun(run);
     this.runs.clear();
+    for (const key of [...this.sessionWatchers.keys()]) this.#dropWatcher(key);
     this.contextPreviews.clear();
     this.#clearInvitation();
     for (const timer of this.pendingTimers.values()) clearTimeout(timer);
@@ -358,12 +399,21 @@ export class PhonePairing {
     const teammate = this.#teammates().find(item => item.id === device.teammateId);
     const lastSeen = device.lastSeenAt ? Date.parse(device.lastSeenAt) : 0;
     const active = [...this.runs.values()].find(run => run.deviceId === device.id && !run.finished);
+    const watches = [...this.sessionWatchers.values()].filter(item => item.deviceId === device.id);
+    const counters = this.rateLimits.get(device.id)?.counts || {};
+    const lastAction = [...this.activity].reverse().find(item => item.deviceId === device.id);
+    const lastPoll = watches.reduce((latest, item) => Math.max(latest, item.lastPollAt), 0);
     return {
       id: device.id, name: device.name, platform: device.platform,
       teammateId: device.teammateId, teammateName: teammate?.name || 'Removed teammate',
       createdAt: device.createdAt, lastSeenAt: device.lastSeenAt || null,
       online: Boolean(lastSeen && this.now() - lastSeen < DEVICE_ONLINE_WINDOW_MS),
       activeRun: active ? active.status : null,
+      activity: {
+        watching: watches.map(item => ({ sessionId: item.sessionId, lastPollAt: iso(item.lastPollAt) })),
+        lastPollAt: iso(lastPoll || null), lastActionAt: lastAction?.at || null,
+        counters: { messages: counters.message || 0, approvals: counters.approval || 0, stops: counters.stop || 0, reads: counters.read || 0 },
+      },
     };
   }
 
@@ -389,6 +439,8 @@ export class PhonePairing {
       })),
       devices: this.devices.map(device => this.#deviceView(device)),
       teammates: this.#teammates().map(item => ({ id: item.id, name: item.name })),
+      activity: this.activity.slice(-8),
+      push: this.push ? this.push.summary() : { enabled: false, registered: 0 },
     };
   }
 
@@ -458,6 +510,8 @@ export class PhonePairing {
     const device = this.devices.find(item => item.id === deviceId);
     if (!device) throw new Error('That phone is not paired.');
     for (const [id, run] of this.runs) if (run.deviceId === device.id) { this.#cancelRun(run); this.runs.delete(id); }
+    this.#dropDeviceWatchers(device.id);
+    this.push?.removeDevice(device.id);
     for (const [id, preview] of this.contextPreviews) if (preview.deviceId === device.id) this.contextPreviews.delete(id);
     this.devices = this.devices.filter(item => item.id !== device.id);
     await this.#saveDevices();
@@ -470,6 +524,8 @@ export class PhonePairing {
     if (!device) throw new Error('That phone is not paired.');
     if (!this.#teammates().some(item => item.id === teammateId)) throw new Error('Choose an existing teammate.');
     for (const [id, run] of this.runs) if (run.deviceId === device.id) { this.#cancelRun(run); this.runs.delete(id); }
+    this.#dropDeviceWatchers(device.id);
+    this.push?.removeDevice(device.id);
     for (const [id, preview] of this.contextPreviews) if (preview.deviceId === device.id) this.contextPreviews.delete(id);
     device.teammateId = teammateId;
     await this.#saveDevices();
@@ -556,6 +612,52 @@ export class PhonePairing {
     return redacted.slice(0, limit);
   }
 
+  #emitSoon() {
+    if (this.closed || this.emitTimer) return;
+    this.emitTimer = setTimeout(() => { this.emitTimer = null; this.emitChanged(); }, EMIT_DEBOUNCE_MS);
+    this.emitTimer.unref?.();
+  }
+
+  #rateEntry(device) {
+    const now = this.now();
+    let entry = this.rateLimits.get(device.id);
+    if (!entry) { entry = { windowStart: now, counts: {}, turnWindowStart: now, turns: 0 }; this.rateLimits.set(device.id, entry); }
+    else if (now - entry.windowStart >= DEVICE_RATE_WINDOW_MS) { entry.windowStart = now; entry.counts = {}; }
+    return entry;
+  }
+
+  #rate(device, action) {
+    const limit = DEVICE_RATE_LIMITS[action];
+    if (!limit) return;
+    const entry = this.#rateEntry(device);
+    const used = entry.counts[action] || 0;
+    if (used >= limit) {
+      const error = httpError(429, 'Too many requests from this phone. Wait a moment.');
+      error.retryAfter = Math.max(1, Math.ceil((entry.windowStart + DEVICE_RATE_WINDOW_MS - this.now()) / 1000));
+      throw error;
+    }
+    entry.counts[action] = used + 1;
+  }
+
+  #recordTurn(device) {
+    const now = this.now();
+    const entry = this.#rateEntry(device);
+    if (now - entry.turnWindowStart >= DEVICE_TURN_WINDOW_MS) { entry.turnWindowStart = now; entry.turns = 0; }
+    if (entry.turns >= DEVICE_TURNS_PER_WINDOW) {
+      const error = httpError(429, 'This phone reached its hourly limit for starting turns.');
+      error.retryAfter = Math.max(1, Math.ceil((entry.turnWindowStart + DEVICE_TURN_WINDOW_MS - now) / 1000));
+      throw error;
+    }
+    entry.turns += 1;
+  }
+
+  /** Action log for the desktop panel; never stores message text or tool arguments. */
+  #audit(device, action, { sessionId = null, outcome = 'ok' } = {}) {
+    this.activity.push({ at: new Date(this.now()).toISOString(), deviceId: device.id, deviceName: device.name, action, sessionId, outcome });
+    if (this.activity.length > DEVICE_ACTIVITY_LIMIT) this.activity.splice(0, this.activity.length - DEVICE_ACTIVITY_LIMIT);
+    this.#emitSoon();
+  }
+
   #requestOrigin(request) {
     const host = String(request.headers.host || '');
     let target;
@@ -622,15 +724,15 @@ export class PhonePairing {
     return preview;
   }
 
-  #pushEvent(run, event) {
-    if (run.events.length >= MAX_RUN_EVENTS) run.events.splice(0, run.events.length - MAX_RUN_EVENTS + 1);
-    run.events.push({ sequence: ++run.sequence, ...event, ...(typeof event.detail === 'string' ? { detail: event.detail.slice(0, MAX_EVENT_DETAIL_CHARS) } : {}) });
+  #recordEvent(target, event, max = target.maxEvents || MAX_RUN_EVENTS) {
+    if (target.events.length >= max) target.events.splice(0, target.events.length - max + 1);
+    target.events.push({ sequence: ++target.sequence, ...event, ...(typeof event.detail === 'string' ? { detail: event.detail.slice(0, MAX_EVENT_DETAIL_CHARS) } : {}) });
   }
 
-  #flushText(run) {
-    if (!run.textBuffer) return;
-    const text = run.textBuffer; run.textBuffer = '';
-    this.#pushEvent(run, { type: 'message', detail: text });
+  #flushText(target) {
+    if (!target.textBuffer) return;
+    const text = target.textBuffer; target.textBuffer = '';
+    this.#recordEvent(target, { type: 'message', detail: text });
   }
 
   #finishRun(run, status) {
@@ -643,7 +745,7 @@ export class PhonePairing {
     run.timer = null;
     run.unsubscribe?.();
     run.unsubscribe = null;
-    this.#pushEvent(run, { type: 'done', detail: status });
+    this.#recordEvent(run, { type: 'done', detail: status });
     for (const [id, item] of this.runs) if (item.finished && Date.now() - item.finished > RUN_RETENTION_MS) this.runs.delete(id);
     this.emitChanged();
   }
@@ -658,44 +760,67 @@ export class PhonePairing {
   #onEngineEvent(run, event) {
     if (run.finished || event.threadId !== run.threadId) return;
     if (run.turnId && event.turnId && event.turnId !== run.turnId) return;
+    this.#dispatchEngineEvent(run, event, { notify: () => this.emitChanged() });
+  }
+
+  #dispatchEngineEvent(target, event, { notify = () => {}, watching = false } = {}) {
     switch (event.type) {
       case 'turn-start':
-        run.turnId ||= event.turnId || null;
-        this.#pushEvent(run, { type: 'status', detail: 'Working on your request' });
+        if (watching) {
+          target.turnId = event.turnId || target.turnId;
+          target.status = 'running';
+          target.error = null;
+          target.pending = null;
+          target.pendingById?.clear();
+        } else target.turnId ||= event.turnId || null;
+        this.#recordEvent(target, { type: 'status', detail: 'Working on your request' });
         break;
       case 'assistant-delta':
-        run.textBuffer += String(event.text || '');
-        run.replyText = (run.replyText + String(event.text || '')).slice(0, MAX_REPLY_CHARS);
-        if (run.textBuffer.length >= 160) this.#flushText(run);
+        target.textBuffer += String(event.text || '');
+        if (typeof target.replyText === 'string') target.replyText = (target.replyText + String(event.text || '')).slice(0, MAX_REPLY_CHARS);
+        if (target.textBuffer.length >= 160) this.#flushText(target);
         break;
       case 'message-end':
-        this.#flushText(run);
+        this.#flushText(target);
         break;
       case 'tool-call':
-        this.#flushText(run);
-        run.toolNames.set(event.callId, event.name);
-        this.#pushEvent(run, { type: 'tool', name: event.name, detail: typeof event.args === 'string' ? event.args : JSON.stringify(event.args ?? {}) });
+        this.#flushText(target);
+        target.toolNames?.set(event.callId, event.name);
+        this.#recordEvent(target, { type: 'tool', name: event.name, detail: typeof event.args === 'string' ? event.args : JSON.stringify(event.args ?? {}) });
         break;
       case 'tool-result':
-        this.#flushText(run);
-        this.#pushEvent(run, { type: 'tool-result', name: run.toolNames.get(event.callId) || 'tool', detail: String(event.text || ''), failed: Boolean(event.isError) });
+        this.#flushText(target);
+        this.#recordEvent(target, { type: 'tool-result', name: target.toolNames?.get(event.callId) || 'tool', detail: String(event.text || ''), failed: Boolean(event.isError) });
         break;
       case 'approval-request':
         if (event.routineId) break;
-        this.#flushText(run);
-        run.pending = { id: event.requestId, name: event.toolName, detail: this.#clean(event.detail) };
-        if (!run.finished) run.status = 'waiting';
-        this.#pushEvent(run, { type: 'approval', name: event.toolName, detail: this.#clean(event.detail) });
-        this.emitChanged();
+        this.#flushText(target);
+        target.pending = { id: event.requestId, name: event.toolName, detail: this.#clean(event.detail) };
+        target.pendingById?.set(event.requestId, { requestId: event.requestId, name: event.toolName, detail: this.#clean(event.detail) });
+        if (!target.finished) target.status = 'waiting';
+        this.#recordEvent(target, { type: 'approval', name: event.toolName, detail: this.#clean(event.detail) });
+        notify();
+        break;
+      case 'approval-resolved':
+        if (target.pendingById) {
+          target.pendingById.delete(event.requestId);
+          this.#recordEvent(target, { type: 'approval-resolved', name: event.requestId, detail: 'resolved', ...(event.threadId ? { threadId: event.threadId } : {}) });
+        }
         break;
       case 'error':
-        this.#flushText(run);
-        run.error = this.#clean(event.message);
-        this.#pushEvent(run, { type: 'error', detail: run.error, failed: true });
+        this.#flushText(target);
+        target.error = this.#clean(event.message);
+        this.#recordEvent(target, { type: 'error', detail: target.error, failed: true });
         break;
       case 'turn-end':
-        if (run.turnId && event.turnId !== run.turnId) break;
-        this.#flushText(run);
+        if (target.turnId && event.turnId !== target.turnId) break;
+        this.#flushText(target);
+        if (watching) {
+          target.status = target.error ? 'failed' : 'completed';
+          target.pending = null;
+          target.pendingById?.clear();
+          this.#recordEvent(target, { type: 'done', detail: target.status });
+        }
         break;
       default:
         break;
@@ -762,7 +887,178 @@ export class PhonePairing {
     };
   }
 
+  #sessionTeammate(rawId) {
+    const id = String(rawId || '');
+    if (!PHONE_SESSION_ID_PATTERN.test(id)) throw httpError(404, 'Session was not found.');
+    const teammate = this.#teammates().find(item => item.id === id);
+    if (!teammate) throw httpError(404, 'Session was not found.');
+    return teammate;
+  }
+
+  #projectNames() {
+    try { return this.engine.listProjects?.() || []; } catch { return []; }
+  }
+
+  #pendingFor(sessionId) {
+    try {
+      return this.engine.listApprovals().filter(item => item.threadId === sessionId).map(item => ({ requestId: item.requestId, name: item.toolName, detail: this.#clean(item.detail) }));
+    } catch { return []; }
+  }
+
+  #sessionsView() {
+    const projects = this.#projectNames();
+    let pending = [];
+    try { pending = this.engine.listApprovals(); } catch { pending = []; }
+    const counts = new Map();
+    for (const item of pending) counts.set(item.threadId, (counts.get(item.threadId) || 0) + 1);
+    const recency = value => { const parsed = Date.parse(value || ''); return Number.isFinite(parsed) ? parsed : 0; };
+    return this.#teammates().map(item => ({
+      id: item.id, name: item.name, color: item.color || null, emoji: item.emoji || null,
+      projectId: item.projectId || null, projectName: projects.find(project => project.id === item.projectId)?.name || null,
+      lastMessage: this.#clean(item.lastMessage || ''), lastMessageAt: item.lastMessageAt || null,
+      running: Boolean(this.engine.turns?.has(item.id)), pendingApprovals: counts.get(item.id) || 0,
+    })).sort((left, right) => recency(right.lastMessageAt) - recency(left.lastMessageAt)).slice(0, PHONE_SESSION_LIMIT);
+  }
+
+  #sessionView(teammate) {
+    let thread = [];
+    try { thread = this.engine.loadThread(teammate.id) || []; } catch { thread = []; }
+    let remaining = PHONE_SESSION_READ_BYTES;
+    let truncated = false;
+    const cost = entry => Buffer.byteLength(JSON.stringify(entry));
+    // Newest entries survive first; older ones are dropped when the budget runs out.
+    const take = (list, cap) => {
+      const kept = [];
+      for (let index = list.length - 1; index >= 0 && kept.length < cap; index--) {
+        const bytes = cost(list[index]);
+        if (bytes > remaining) { truncated = true; break; }
+        remaining -= bytes; kept.unshift(list[index]);
+      }
+      if (kept.length < Math.min(list.length, cap)) truncated = true;
+      return kept;
+    };
+    const pending = this.#pendingFor(teammate.id).slice(0, PHONE_SESSION_PENDING_LIMIT);
+    for (let index = pending.length - 1; index >= 0; index--) {
+      const bytes = cost(pending[index]);
+      if (bytes > remaining) { pending.splice(index, 1); truncated = true; }
+      else remaining -= bytes;
+    }
+    const messages = take(thread.filter(item => ['user', 'assistant'].includes(item.role)).slice(-PHONE_SESSION_MESSAGE_LIMIT).map((item, index) => ({
+      id: String(item.id || `message-${index}`), role: item.role, content: this.#clean(item.content, MAX_PROMPT_CHARS),
+    })).filter(item => item.content), PHONE_SESSION_MESSAGE_LIMIT);
+    const tools = take(thread.filter(item => item.role === 'tool' && !item.hidden).slice(-PHONE_SESSION_TOOL_LIMIT).map((item, index) => ({
+      id: String(item.id || item.callId || `tool-${index}`), name: String(item.name || 'tool'),
+      status: item.isError ? 'failed' : 'succeeded',
+      detail: this.#clean(typeof item.args === 'string' ? item.args : JSON.stringify(item.args ?? {})),
+      result: this.#clean(String(item.result || '')), failed: Boolean(item.isError),
+    })), PHONE_SESSION_TOOL_LIMIT);
+    const project = this.#projectNames().find(item => item.id === teammate.projectId);
+    return {
+      session: {
+        id: teammate.id, name: teammate.name, color: teammate.color || null, emoji: teammate.emoji || null,
+        projectId: teammate.projectId || null, projectName: project?.name || null,
+        running: Boolean(this.engine.turns?.has(teammate.id)), turnId: this.engine.turnIds?.get(teammate.id) || null,
+      },
+      messages, tools, pending, truncated,
+    };
+  }
+
+  #watch(device, sessionId) {
+    const key = `${device.id}:${sessionId}`;
+    const existing = this.sessionWatchers.get(key);
+    if (existing) {
+      existing.sessionId = sessionId;
+      existing.lastPollAt = this.now();
+      existing.expiresAt = this.now() + SESSION_WATCH_TTL_MS;
+      return existing;
+    }
+    this.#sweepWatchers();
+    const owned = [...this.sessionWatchers.values()].filter(item => item.deviceId === device.id).length;
+    if (owned >= MAX_WATCHERS_PER_DEVICE) throw httpError(409, 'Too many sessions are open. Close one on the phone.');
+    while (this.sessionWatchers.size >= MAX_SESSION_WATCHERS) {
+      let oldest = null;
+      for (const item of this.sessionWatchers.values()) if (!oldest || item.lastPollAt < oldest.lastPollAt) oldest = item;
+      if (!oldest) break;
+      this.#dropWatcher(`${oldest.deviceId}:${oldest.sessionId}`);
+    }
+    const running = Boolean(this.engine.turns?.has(sessionId));
+    const watcher = {
+      deviceId: device.id, sessionId, sequence: 0, events: [], textBuffer: '', maxEvents: MAX_SESSION_EVENTS,
+      turnId: this.engine.turnIds?.get(sessionId) || null, status: running ? 'running' : 'idle',
+      pending: null, pendingById: new Map(), toolNames: new Map(), error: null,
+      lastPollAt: this.now(), expiresAt: this.now() + SESSION_WATCH_TTL_MS, unsubscribe: null,
+    };
+    watcher.unsubscribe = this.engine.onEvent?.(event => this.#onWatchEvent(watcher, event)) || null;
+    this.sessionWatchers.set(key, watcher);
+    this.#audit(device, 'watch', { sessionId });
+    return watcher;
+  }
+
+  #onWatchEvent(watcher, event) {
+    if (event.type === 'approval-resolved') {
+      if (event.threadId !== watcher.sessionId && !watcher.pendingById.has(event.requestId)) return;
+      this.#dispatchEngineEvent(watcher, event, { watching: true });
+      return;
+    }
+    if (event.threadId !== watcher.sessionId) return;
+    if (watcher.turnId && event.turnId && event.turnId !== watcher.turnId && event.type !== 'turn-start') return;
+    this.#dispatchEngineEvent(watcher, event, { watching: true });
+  }
+
+  #watchView(watcher, after) {
+    this.#flushText(watcher);
+    const oldest = watcher.events[0]?.sequence ?? watcher.sequence + 1;
+    return {
+      id: watcher.sessionId, sequence: watcher.sequence, oldestSequence: oldest,
+      reset: after > watcher.sequence || (watcher.events.length > 0 && after < oldest - 1),
+      running: Boolean(this.engine.turns?.has(watcher.sessionId)), turnId: watcher.turnId,
+      pending: this.#pendingFor(watcher.sessionId),
+      events: watcher.events.filter(event => event.sequence > after),
+    };
+  }
+
+  #dropWatcher(key) {
+    const watcher = this.sessionWatchers.get(key);
+    if (!watcher) return;
+    try { watcher.unsubscribe?.(); } catch {}
+    this.sessionWatchers.delete(key);
+  }
+
+  #dropDeviceWatchers(deviceId) {
+    for (const [key, watcher] of this.sessionWatchers) if (watcher.deviceId === deviceId) this.#dropWatcher(key);
+  }
+
+  #sweepWatchers() {
+    const now = this.now();
+    const known = this.sessionWatchers.size ? new Set(this.#teammates().map(item => item.id)) : null;
+    for (const [key, watcher] of this.sessionWatchers) {
+      if (watcher.expiresAt <= now || (known && !known.has(watcher.sessionId))) this.#dropWatcher(key);
+    }
+  }
+
+  async #startSessionMessage(device, teammate, text) {
+    this.#rate(device, 'message');
+    this.#recordTurn(device);
+    await this.engine.init();
+    if (!this.devices.includes(device)) throw httpError(401, 'Pair this phone with the desktop first.');
+    if (!this.#teammates().some(item => item.id === teammate.id)) throw httpError(404, 'Session was not found.');
+    if (this.engine.turns?.has(teammate.id)) throw httpError(409, 'The assistant is already replying on this computer.');
+    const watcher = this.#watch(device, teammate.id);
+    let started;
+    try { started = await this.engine.send(teammate.id, text, null, { surface: 'phone' }); }
+    catch (error) {
+      this.#dropWatcher(`${device.id}:${teammate.id}`);
+      throw httpError(409, this.#clean(error.message || String(error)));
+    }
+    watcher.turnId = started?.turnId || watcher.turnId;
+    watcher.status = 'running';
+    this.#audit(device, 'message', { sessionId: teammate.id });
+    return started;
+  }
+
   async #readBody(request) {
+    const declared = Number(request.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) throw httpError(413, 'The request is too large.');
     const type = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     if (type !== 'application/json') throw httpError(415, 'Send JSON to this endpoint.');
     const chunks = []; let size = 0;
@@ -776,11 +1072,12 @@ export class PhonePairing {
   }
 
   async #handle(request, response) {
-    const reply = (status, data) => {
+    const reply = (status, data, extraHeaders = {}) => {
       if (response.headersSent) return;
       response.writeHead(status, {
         'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'",
+        ...extraHeaders,
       });
       response.end(JSON.stringify(data));
     };
@@ -788,6 +1085,7 @@ export class PhonePairing {
       // Native clients omit Origin. Browsers must use this exact certified listener;
       // no CORS headers, cookies, arbitrary Host names or origin reflection.
       this.#requestOrigin(request);
+      this.#sweepWatchers();
       const url = new URL(request.url || '/', 'https://pairing.invalid');
       const pathname = url.pathname.replace(/\/+$/, '') || '/';
       if (CLIENT_ASSETS.has(pathname) && request.method === 'GET') {
@@ -834,8 +1132,99 @@ export class PhonePairing {
       }
       const device = this.#authenticate(request);
       if (!device) throw httpError(401, 'Pair this phone with the desktop first.');
+      if (pathname === PHONE_ROUTES.push && request.method === 'GET') {
+        if (url.search) throw httpError(400, 'Unsupported push query.');
+        this.#rate(device, 'read');
+        if (!this.push) throw httpError(503, 'Computer notifications are not ready yet.');
+        reply(200, this.push.status(device.id));
+        return;
+      }
+      if (pathname === PHONE_ROUTES.pushRegister && request.method === 'POST') {
+        this.#rate(device, 'message');
+        if (!this.push) throw httpError(503, 'Computer notifications are not ready yet.');
+        const input = await this.#readBody(request);
+        if (!input || Object.keys(input).some(key => !['token', 'scope', 'platform'].includes(key))) throw httpError(400, 'Unsupported notification registration.');
+        const registered = this.push.register(device.id, input);
+        reply(201, registered);
+        return;
+      }
+      if (pathname === PHONE_ROUTES.pushRegister && request.method === 'DELETE') {
+        this.#rate(device, 'read');
+        this.push?.removeDevice(device.id);
+        reply(200, { removed: true });
+        return;
+      }
+      if (pathname === ROUTE_SESSIONS && request.method === 'GET') {
+        if (url.search) throw httpError(400, 'Unsupported session query.');
+        this.#rate(device, 'read');
+        reply(200, { computer: this.hostname, sessions: this.#sessionsView() });
+        return;
+      }
+      const sessionMatch = pathname.match(SESSION_ROUTE);
+      if (sessionMatch && request.method === 'GET') {
+        if (url.search) throw httpError(400, 'Unsupported session query.');
+        this.#rate(device, 'read');
+        reply(200, this.#sessionView(this.#sessionTeammate(sessionMatch[1])));
+        return;
+      }
+      const eventsMatch = pathname.match(SESSION_EVENTS_ROUTE);
+      if (eventsMatch && request.method === 'DELETE') {
+        if (url.search) throw httpError(400, 'Unsupported session query.');
+        this.#rate(device, 'read');
+        const teammate = this.#sessionTeammate(eventsMatch[1]);
+        this.#dropWatcher(`${device.id}:${teammate.id}`);
+        reply(200, { watching: false });
+        return;
+      }
+      if (eventsMatch && request.method === 'GET') {
+        if (url.search && !/^\?after=\d+$/.test(url.search)) throw httpError(400, 'Invalid event cursor.');
+        const after = Number(url.searchParams.get('after') ?? 0);
+        if (!Number.isSafeInteger(after) || after < 0) throw httpError(400, 'Invalid event cursor.');
+        this.#rate(device, 'read');
+        const teammate = this.#sessionTeammate(eventsMatch[1]);
+        reply(200, this.#watchView(this.#watch(device, teammate.id), after));
+        return;
+      }
+      const sendMatch = pathname.match(SESSION_MESSAGES_ROUTE);
+      if (sendMatch && request.method === 'POST') {
+        if (url.search) throw httpError(400, 'Unsupported session query.');
+        const teammate = this.#sessionTeammate(sendMatch[1]);
+        const input = await this.#readBody(request);
+        if (!input || typeof input.text !== 'string' || !input.text.trim() || input.text.length > MAX_PROMPT_CHARS || Object.keys(input).some(key => key !== 'text')) throw httpError(400, 'Write a message for this session.');
+        const started = await this.#startSessionMessage(device, teammate, input.text.trim());
+        reply(202, { turnId: started?.turnId || null });
+        return;
+      }
+      const stopMatch = pathname.match(SESSION_STOP_ROUTE);
+      if (stopMatch && request.method === 'POST') {
+        if (url.search) throw httpError(400, 'Unsupported session query.');
+        const teammate = this.#sessionTeammate(stopMatch[1]);
+        this.#rate(device, 'stop');
+        const running = Boolean(this.engine.turns?.has(teammate.id));
+        if (running) { try { this.engine.cancel(teammate.id); } catch {} }
+        this.#audit(device, 'stop', { sessionId: teammate.id, outcome: running ? 'ok' : 'denied' });
+        reply(200, { stopped: running });
+        return;
+      }
+      const sessionApproval = pathname.match(SESSION_APPROVAL_ROUTE);
+      if (sessionApproval && request.method === 'POST') {
+        if (url.search) throw httpError(400, 'Unsupported session query.');
+        const teammate = this.#sessionTeammate(sessionApproval[1]);
+        this.#rate(device, 'approval');
+        const input = await this.#readBody(request);
+        if (!input || typeof input.allow !== 'boolean' || Object.keys(input).length !== 1) throw httpError(400, 'Invalid approval.');
+        const entry = this.engine.approvals?.pending?.get(sessionApproval[2]);
+        if (!entry) throw httpError(409, 'This approval is no longer pending.');
+        if (entry.threadId !== teammate.id) throw httpError(404, 'This approval belongs to another session.');
+        const accepted = this.engine.respondApproval(sessionApproval[2], input.allow ? 'yes' : 'no');
+        if (!accepted) throw httpError(409, 'This approval is no longer pending.');
+        this.#audit(device, 'approval', { sessionId: teammate.id, outcome: input.allow ? 'ok' : 'denied' });
+        reply(200, { accepted: true });
+        return;
+      }
       if ([PHONE_ROUTES.history, PHONE_ROUTES.tasks].includes(pathname) && request.method === 'GET') {
         if (url.search) throw httpError(400, 'The phone can only read its assigned conversation.');
+        this.#rate(device, 'read');
         const teammate = this.#assignedTeammate(device);
         if (pathname === PHONE_ROUTES.tasks) {
           reply(200, { tasks: this.engine.assistant().tasks.list({ ownerId: teammate.id }).slice(0, PHONE_TASK_LIMIT).map(task => this.#taskView(task)) });
@@ -884,6 +1273,7 @@ export class PhonePairing {
           version: PHONE_PAIRING_PROTOCOL_VERSION, tools: ['desktop_run'], approvals: true,
           device: { id: device.id, name: device.name }, teammate: teammate ? { id: teammate.id, name: teammate.name } : null,
           app: { name: PAIRING_SERVICE_NAME }, computer: this.hostname, fingerprint: this.fingerprint(), continuity: true,
+          sessions: true, push: Boolean(this.push),
         });
         return;
       }
@@ -891,7 +1281,10 @@ export class PhonePairing {
         const input = await this.#readBody(request);
         if (!input || input.version !== PHONE_PAIRING_PROTOCOL_VERSION || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > MAX_PROMPT_CHARS || Object.keys(input).some(key => !['version', 'prompt', 'contextId'].includes(key))) throw httpError(400, 'Unsupported desktop request.');
         const preview = input.contextId === undefined ? null : this.#previewFor(device, input.contextId);
+        this.#rate(device, 'message');
+        this.#recordTurn(device);
         const run = await this.#startRun(device, input.prompt.trim(), { preview });
+        this.#audit(device, 'message', { sessionId: run.threadId });
         reply(202, { id: run.id });
         return;
       }
@@ -899,8 +1292,9 @@ export class PhonePairing {
       if (runMatch) {
         const run = this.runs.get(runMatch[1]);
         if (!run || run.deviceId !== device.id) throw httpError(404, 'Desktop request was not found.');
-        if (request.method === 'DELETE') { this.#cancelRun(run); reply(200, { cancelled: true }); return; }
+        if (request.method === 'DELETE') { this.#rate(device, 'stop'); this.#cancelRun(run); this.#audit(device, 'stop', { sessionId: run.threadId }); reply(200, { cancelled: true }); return; }
         if (request.method === 'GET') {
+          this.#rate(device, 'read');
           const after = Number(url.searchParams.get('after') || 0);
           if (!Number.isSafeInteger(after) || after < 0) throw httpError(400, 'Invalid event cursor.');
           reply(200, this.#runView(run, after));
@@ -914,8 +1308,10 @@ export class PhonePairing {
         const run = this.runs.get(approval[1]);
         if (!run || run.deviceId !== device.id) throw httpError(404, 'Desktop request was not found.');
         if (!run.pending || run.pending.id !== approval[2] || run.finished) throw httpError(409, 'This approval is no longer pending.');
+        this.#rate(device, 'approval');
         const accepted = this.engine.respondApproval(approval[2], input.allow ? 'yes' : 'no');
         if (!accepted) throw httpError(409, 'This approval is no longer pending.');
+        this.#audit(device, 'approval', { sessionId: run.threadId, outcome: input.allow ? 'ok' : 'denied' });
         run.pending = null;
         if (run.status === 'waiting') run.status = 'running';
         reply(200, { accepted: true });
@@ -923,7 +1319,7 @@ export class PhonePairing {
       }
       throw httpError(404, 'Unknown desktop operation.');
     } catch (error) {
-      reply(error.status || 500, { error: error.status ? error.message : 'The desktop request could not be processed.' });
+      reply(error.status || 500, { error: error.status ? error.message : 'The desktop request could not be processed.' }, error.retryAfter ? { 'retry-after': String(error.retryAfter) } : {});
     }
   }
 }

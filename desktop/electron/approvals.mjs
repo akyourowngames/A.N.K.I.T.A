@@ -24,7 +24,7 @@ export class ApprovalRegistry {
     if (!entry) return false;
     this.pending.delete(requestId);
     entry.resolve(answer === 'yes' || answer === 'always');
-    this.onResolved(requestId);
+    this.onResolved(requestId, entry.threadId);
     return true;
   }
 

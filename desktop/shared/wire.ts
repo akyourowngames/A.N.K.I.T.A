@@ -94,9 +94,20 @@ export type PhonePairingState = 'starting' | 'ready' | 'offline' | 'unsupported'
 export type PhonePairingInvitation = { id: string; code: string; expiresAt: string; address: string; fingerprint: string; attemptsLeft: number };
 export type PhonePairingInvitationResult = PhonePairingInvitation & { uri: string; qr: string; browserUrl: string; browserQr: string };
 export type PhonePairingRequest = { requestId: string; deviceName: string; platform: string; createdAt: string; expiresAt: string };
+export type PhonePairingActivity = {
+  watching: { sessionId: string; lastPollAt: string | null }[];
+  lastPollAt: string | null; lastActionAt: string | null;
+  counters: { messages: number; approvals: number; stops: number; reads: number };
+};
 export type PhonePairingDevice = {
   id: string; name: string; platform: string; teammateId: string; teammateName: string;
   createdAt: string; lastSeenAt: string | null; online: boolean; activeRun: string | null;
+  activity: PhonePairingActivity;
+};
+export type PhoneActivityEntry = {
+  at: string; deviceId: string; deviceName: string;
+  action: 'message' | 'approval' | 'stop' | 'watch' | 'read';
+  sessionId: string | null; outcome: 'ok' | 'denied' | 'error';
 };
 export type PhonePairingSnapshot = {
   state: PhonePairingState; error: string | null; address: string | null; name: string; port: number | null;
@@ -104,6 +115,8 @@ export type PhonePairingSnapshot = {
   browserUrl?: string | null;
   invitation: PhonePairingInvitation | null; pending: PhonePairingRequest[];
   devices: PhonePairingDevice[]; teammates: { id: string; name: string }[];
+  activity?: PhoneActivityEntry[];
+  push?: { enabled: boolean; registered: number };
 };
 
 export type SubagentUsage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; estimated_cost?: number };
@@ -165,7 +178,7 @@ export type EngineEvent = (
   | { type: typeof CHATGPT_CONNECTION_CHANGED; state: ChatGptConnectionState }
   | { type: 'browser-install-progress'; text: string }
   | { type: 'browser-state'; threadId: string | null; state: BrowserSessionView }
-  | { type: 'approval-resolved'; requestId: string }
+  | { type: 'approval-resolved'; requestId: string; threadId?: string }
   | { type: 'workspace-changed'; threadId: string; open?: boolean }
   | { type: 'model-changed'; threadId: string; model: string }
   | { type: 'turn-start'; threadId: string; turnId: string; model: string; text: string; source?: 'routine' | 'voice'; attachments?: { name: string; image?: boolean }[] }
