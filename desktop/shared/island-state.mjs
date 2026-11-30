@@ -56,7 +56,7 @@ export function reduceIslandState(state, event) {
     case 'turn-start': {
       const user = { id: event.turnId, kind: 'chat', role: 'user', content: event.text || '', attachments: event.attachments || [], streaming: false };
       next = { ...thread, running: true, error: '', messageId: null,
-        log: event.source === 'routine' || thread.log.some(row => row.id === user.id) ? finish(thread.log) : [...finish(thread.log), user] };
+        log: event.source === 'routine' || event.source === 'task' || thread.log.some(row => row.id === user.id) ? finish(thread.log) : [...finish(thread.log), user] };
       break;
     }
     case 'message-start': next = { ...thread, messageId }; break;

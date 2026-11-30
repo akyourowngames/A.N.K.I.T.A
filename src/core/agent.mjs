@@ -581,6 +581,11 @@ export class Agent {
     });
   }
 
+  /** Quit or teammate deletion: stop every child, detached or not. */
+  cancelAllSubagents() {
+    return this._subagents?.cancelAll() || Promise.resolve();
+  }
+
   canControlSubagents() {
     return this.canDelegate() || typeof this.toolContext?.subagentControl === 'function';
   }
@@ -1471,7 +1476,9 @@ export class Agent {
       throw err;
     }
     finally {
-      if (this._subagents?.hasPending()) await this._subagents.cancelAll();
+      if (this.config?.backgroundTasksDetached) {
+        if (this._subagents?.hasForeground()) await this._subagents.cancelForeground();
+      } else if (this._subagents?.hasPending()) await this._subagents.cancelAll();
     }
     if (this.useTools) warmRecallSafely({ config: this.config });
     if (this.config.memoryConsolidation === false) this.journalComplete = false;
@@ -1619,7 +1626,8 @@ export class Agent {
         try { onSkillsLoaded?.(includedSkills.map(skill => skill.name)); } catch { /* UI observers must not interrupt a model request. */ }
       }
       onMessageStart?.();
-      const live = !onToolModel && !responsePolicy && !this._subagents?.hasPending(); // Background drafts and unchecked voice drafts stay internal.
+      const hideDraft = this.config?.backgroundTasksDetached ? this._subagents?.hasForeground() : this._subagents?.hasPending();
+      const live = !onToolModel && !responsePolicy && !hideDraft; // Background drafts and unchecked voice drafts stay internal.
       let content, toolCalls;
       let partial = '';
       let result;
@@ -1648,9 +1656,9 @@ export class Agent {
       this.messages.push(assistant);
 
       if (!toolCalls.length) {
-        // A draft cannot finish the parent while delegated background work is
-        // still owed. Wake on a child message or completion and decide again.
-        if (this._subagents?.hasPending()) await this._subagents.waitForProgress(this.abort.signal);
+        // Blocking/CLI runs continue only once background children report.
+        // Desktop detaches them, ends the turn, and is resumed by the engine.
+        if (!this.config?.backgroundTasksDetached && this._subagents?.hasPending()) await this._subagents.waitForProgress(this.abort.signal);
         if (this.receiveSubagentMessages()) {
           this.messages.splice(this.messages.indexOf(assistant), 1);
           continue;

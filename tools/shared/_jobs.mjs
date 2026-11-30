@@ -35,7 +35,7 @@ export function jobInfo(job) {
   return { id: job.id, state: job.done ? (job.error ? 'failed' : 'done') : job.stopped ? 'stopping' : 'running',
     pid: job.child?.pid ?? null, command: job.command, cwd: job.cwd, exit_code: job.code,
     signal: job.signal || null, started_at: new Date(job.startedAt).toISOString(),
-    ended_at: job.endedAt ? new Date(job.endedAt).toISOString() : null,
+    ended_at: job.endedAt ? new Date(job.endedAt).toISOString() : null, call_id: job.callId ?? null,
     stdin_open: !job.done && !!job.child?.stdin?.writable && !job.child.stdin.writableEnded,
     ...(job.error ? { error: job.error } : {}), ...(job.timedOut ? { timed_out: true } : {}) };
 }
@@ -51,8 +51,12 @@ export function jobSnapshot(job, args = {}) {
   job.readOffset = Math.max(job.readOffset || 0, read.next_offset);
   return { ...jobInfo(job), ...read };
 }
+export const JOB_TAIL_CHARS = 2000; // Recent output carried in completion notices; full output stays on the job.
+export function jobTail(job, chars = JOB_TAIL_CHARS) {
+  try { return job?.out?.recent ? job.out.recent.toString('utf8').slice(-chars) : ''; } catch { return ''; }
+}
 export function notifyJob(ctx, event, job) {
-  try { ctx.state?.onJobEvent?.({ event, ...jobInfo(job) }); } catch {}
+  try { ctx.state?.onJobEvent?.({ event, background: !!job.background, tail: jobTail(job), ...jobInfo(job) }); } catch {}
 }
 export function waitForExit(job, timeoutMs = 5000, signal) {
   if (!job || job.done) return Promise.resolve(true);

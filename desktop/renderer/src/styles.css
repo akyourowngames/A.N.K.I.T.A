@@ -800,6 +800,18 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .copy-button.copied { color: #a9d3b8; border-color: rgba(133,189,156,.5); }
 .copy-button.compact { width: 27px; height: 27px; padding: 0; justify-content: center; }
 .message-actions { position: absolute; top: 0; right: 0; display: flex; gap: 8px; opacity: 0; transition: opacity .16s; }
+.task-message { display: flex; }
+.task-message-card { margin: 4px 0; padding: 10px 12px; max-width: 720px; border: 1px solid var(--edge-strong); border-radius: 10px; background: rgba(255,255,255,.02); }
+.task-message-label { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: #a9d3b8; }
+.task-message-body { margin-top: 6px; white-space: pre-wrap; word-break: break-word; font: 11px/1.5 Consolas, monospace; color: #a9afae; max-height: 220px; overflow: auto; }
+.task-menu { width: 320px; padding: 6px; max-height: 320px; overflow: auto; }
+.task-menu-title { display: block; padding: 4px 8px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #828d85; }
+.task-menu-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 8px; border-radius: 6px; }
+.task-menu-row:hover { background: rgba(255,255,255,.04); }
+.task-menu-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; color: #e2e6df; }
+.task-menu-row small { grid-column: 1; font-size: 10px; color: #828d85; }
+.task-menu-row button { grid-column: 2; grid-row: 1 / span 2; align-self: center; border: 1px solid var(--edge-strong); border-radius: 6px; background: transparent; color: #a9afae; font-size: 10.5px; padding: 3px 8px; }
+.task-menu-row button:hover { color: #e6e6e0; background: rgba(255,255,255,.06); }
 .assistant-message:hover .message-actions, .message-actions:focus-within { opacity: 1; }
 
 /* Tool cards */

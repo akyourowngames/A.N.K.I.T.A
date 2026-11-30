@@ -1,4 +1,4 @@
-import type { ChatMessage, EngineEvent, Model, Teammate, Routine } from '../../../shared/wire';
+import type { BackgroundTask, ChatMessage, EngineEvent, Model, Teammate, Routine } from '../../../shared/wire';
 import { COMPACTION_ROW_PREFIX } from '../../../shared/compaction.mjs';
 import type { Compat } from '../../../shared/version.mjs';
 import type { SubagentState } from '../../../shared/subagent-state.mjs';
@@ -23,6 +23,8 @@ export type State = {
   unread: Record<string, boolean>;
   usage: Record<string, Usage>;
   subagents: SubagentState;
+  // Detached work (background sub-agents and command jobs), keyed by task id.
+  tasks: Record<string, BackgroundTask>;
   approvals: Approval[];
   deviceCode: { user_code: string; verification_uri: string } | null;
   error: string | null;
@@ -37,6 +39,7 @@ export const initialState: State = {
   jobs: [],
   phase: 'starting', chrome: 'custom', teammates: [], models: [], settings: null,
   selectedId: null, threads: {}, running: {}, loadedSkills: {}, unread: {}, usage: {}, subagents: {}, approvals: [],
+  tasks: {},
   deviceCode: null, error: null, compat: null, compatDismissed: false, deliveries: {},
 };
 
@@ -105,6 +108,9 @@ export function reducer(state: State, action: Action): State {
     return { ...state, deliveries: { ...state.deliveries, [event.threadId || '']: [...list, entry] } };
   }
   if (event.type === 'routine-delivery-state') return { ...state, deliveries: { ...state.deliveries, [event.threadId || '']: event.pending || [] } };
+  if (event.type === 'task-started') return { ...state, tasks: { ...state.tasks, [event.taskId]: event } };
+  if (event.type === 'task-end') return { ...state, tasks: { ...state.tasks, [event.taskId]: { ...(state.tasks[event.taskId] || {}), ...event } } };
+  if (event.type === 'task-capped' && event.taskId) return { ...state, tasks: { ...state.tasks, [event.taskId]: { ...(state.tasks[event.taskId] || { taskId: event.taskId, threadId: event.threadId }), capped: true } } };
   if (event.type === 'scheduler-error' || event.type === 'scheduler-stopped') return { ...state, error: event.message };
   if (event.type === 'routine-result') {
     const next = patchThread(state, event.threadId, messages => messages.map(message =>
@@ -133,7 +139,7 @@ export function reducer(state: State, action: Action): State {
     ...state,
     running: { ...state.running, [event.threadId]: false },
     unread: event.threadId === state.selectedId ? state.unread : { ...state.unread, [event.threadId]: true },
-    approvals: state.approvals.filter(item => item.threadId !== event.threadId ||
+    approvals: state.approvals.filter(item => item.threadId !== event.threadId || Boolean(item.subagentId) ||
       (item.voiceTaskId ? item.voiceTaskId !== event.turnId : event.source === 'voice')),
   };
   if (event.type === 'skills-loaded') return {

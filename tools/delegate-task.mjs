@@ -11,13 +11,12 @@ export const name = SUBAGENT_TOOL;
 // The schema ships in every request, so it stays compact: guidance that is
 // longer than the call itself is context spent on every turn.
 export const description =
-  'Delegate a self-contained task to a sub-agent that cannot see this conversation. ' +
-  'Set background=true to get an ID immediately, then use subagent_control to send, list, wait or cancel. Workers share a serialized workspace. Verify reports.';
+  'Delegate a task to an isolated sub-agent. The desktop app runs it in the background and reports back; pass background=false when the next step needs the result. Use subagent_control to send, list or cancel. Workers share a workspace. Verify reports.';
 
 export const parameters = {
   type: 'object',
   properties: {
-    background: { type: 'boolean', description: 'Return immediately while the child works. Default false preserves blocking delegation.' },
+    background: { type: 'boolean', description: 'Return immediately while the child works. Desktop defaults to background.' },
     subagent_type: {
       type: 'string',
       enum: [...SUBAGENT_TYPES],

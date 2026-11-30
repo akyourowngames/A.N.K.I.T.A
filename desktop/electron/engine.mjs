@@ -23,6 +23,9 @@ import { maintainTurn } from '../../src/memory/project-maintenance.mjs';
 import { MemoryConsolidator } from '../../src/memory/consolidate.mjs';
 import { WORKSPACE_EFFECT_TOOLS, GENERATED_ARTIFACT_TOOLS } from '../../src/core/tool-effects.mjs';
 import { saveSession, recordTurn } from '../../src/core/sessions.mjs';
+import { BackgroundTasks } from './background-tasks.mjs';
+import { TASK_APPROVAL_TIMEOUT_MS, TASK_CONTINUATION_MAX, TASK_DELIVERY_KEEP, TASK_TURN_SOURCE, taskNotice } from '../shared/background-task.mjs';
+import { killTree } from '../../tools/shared/_job-tree.mjs';
 import { sanitizeMessages, estimateImageBytes } from '../../src/core/history.mjs';
 import { loadSkills, loadSkillCatalog } from '../../src/core/skills.mjs';
 import { startupProfile } from '../../src/core/startup-profile.mjs';
@@ -355,6 +358,11 @@ export class DesktopEngine {
     this.pendingFileEdits = new Map();
     this.turns = new Map();
     this.turnIds = new Map();
+    // Detached work outlives turns; its completion notices stay here until the
+    // owning thread is free, exactly like scheduled-routine deliveries.
+    this.backgroundTasks = new BackgroundTasks({ file: path.join(this.sessionsDir, 'background-tasks.json'), emit: event => this.emit(event) });
+    this.taskDeliveries = new Map();
+    this.taskContinuations = new Map();
     this.approvals = new ApprovalRegistry(event => this.emit({ type: 'approval-request', ...event }),
       (requestId, threadId) => this.emit({ type: 'approval-resolved', requestId, ...(threadId ? { threadId } : {}) }));
     this.secureStore = new SecureStore({ file: credentialFile, safeStorage });
@@ -1087,6 +1095,116 @@ export class DesktopEngine {
     this.emitDeliveryState(id);
   }
 
+  // Detached work (background sub-agents and command jobs) is delivered like a
+  // scheduled result: parked while the thread is replying, then released as a
+  // typed automatic notice that starts exactly one continuation turn.
+  taskDeliveryIdsFile(id) { return path.join(this.sessionsDir, `teammate-${id}-task-deliveries.json`); }
+  taskDeliveryIds(id) { try { return JSON.parse(fs.readFileSync(this.taskDeliveryIdsFile(id), 'utf8')); } catch { return []; } }
+  saveTaskDelivery(id, taskId) {
+    const ids = this.taskDeliveryIds(id);
+    if (!ids.includes(taskId)) saveSession(this.taskDeliveryIdsFile(id), [...ids, taskId].slice(-TASK_DELIVERY_KEEP), { transform: this.secretHistory.clean });
+  }
+  taskView(task) { return this.backgroundTasks.view(task); }
+  async deliverTask(task) {
+    const id = task?.threadId;
+    if (!task || !id || task.silent === true || !this.teammates.find(id)) return false;
+    const delivered = this.taskDeliveryIds(id);
+    if (delivered.includes(task.taskId)) { this.taskDeliveries.delete(task.taskId); return true; }
+    // The parent consumed the result inside its own turn: no second wake.
+    if (task.kind === 'subagent' && this.agents.get(id)?._subagents?.wasDelivered?.(task.taskId)) {
+      this.taskDeliveries.delete(task.taskId); this.saveTaskDelivery(id, task.taskId); return true;
+    }
+    if (this.turns.has(id)) {
+      if (!this.taskDeliveries.has(task.taskId)) {
+        this.taskDeliveries.set(task.taskId, task);
+        this.emit({ type: 'task-queued', threadId: id, taskId: task.taskId, kind: task.kind, label: task.label });
+      }
+      return false;
+    }
+    const used = this.taskContinuations.get(id) || 0;
+    if (used >= TASK_CONTINUATION_MAX) {
+      this.emit({ type: 'task-capped', threadId: id, taskId: task.taskId, label: task.label });
+      return false;
+    }
+    this.taskContinuations.set(id, used + 1);
+    // The runtime also queues the result for an in-turn handoff. This turn is
+    // starting fresh, so consume it here instead of injecting it twice.
+    if (task.kind === 'subagent') this.agents.get(id)?._subagents?.discardResult?.(task.taskId);
+    try {
+      await this.send(id, taskNotice({ ...this.taskView(task), durationMs: (task.endedAt || Date.now()) - task.startedAt }), null, { source: TASK_TURN_SOURCE, taskId: task.taskId });
+      this.saveTaskDelivery(id, task.taskId);
+      this.taskDeliveries.delete(task.taskId);
+      return true;
+    } catch (error) {
+      this.taskContinuations.set(id, used);
+      if (/already replying/i.test(error?.message || '')) { this.taskDeliveries.set(task.taskId, task); return false; }
+      this.emit({ type: 'task-error', threadId: id, taskId: task.taskId, message: error.message });
+      return false;
+    }
+  }
+  async flushTaskDeliveries(id) {
+    for (const task of [...this.taskDeliveries.values()]) if (task.threadId === id) await this.deliverTask(task);
+  }
+  onBackgroundSubagentEvent(threadId, event = {}) {
+    if (event.background !== true || !event.subagentId) return;
+    if (event.type === 'subagent-queued' || event.type === 'subagent-start') {
+      this.backgroundTasks.start({ taskId: event.subagentId, kind: 'subagent', threadId, parentCallId: event.parentCallId || null,
+        label: event.description || event.subagentType || 'Sub-agent', status: 'running' });
+      return;
+    }
+    if (event.type !== 'subagent-end') return;
+    // A child can be cancelled before it starts (no start event): register the
+    // record here so the completion path and dedupe still own it.
+    if (!this.backgroundTasks.get(event.subagentId)) {
+      this.backgroundTasks.start({ taskId: event.subagentId, kind: 'subagent', threadId, parentCallId: event.parentCallId || null,
+        label: event.description || event.subagentType || 'Sub-agent', status: 'running' });
+    }
+    const task = this.backgroundTasks.finish(event.subagentId, { status: event.status || 'completed',
+      tail: String(event.summary || ''), transcript: event.transcript || null, endedAt: event.endedAt });
+    this.denyTaskApprovals(event.subagentId);
+    if (task && task.silent !== true) void this.deliverTask(task);
+  }
+  /** A finished or stopped task can no longer answer, so release its prompts. */
+  denyTaskApprovals(subagentId) {
+    for (const [requestId, entry] of this.approvals.pending) if (entry.subagentId === subagentId) this.approvals.respond(requestId, 'no');
+  }
+  onJobEvent(threadId, payload = {}) {
+    if (payload.background !== true) return;
+    const jobId = String(payload.id ?? '');
+    if (!jobId) return;
+    const taskId = `${threadId}:job:${jobId}`;
+    if (payload.event === 'started') {
+      this.backgroundTasks.start({ taskId, kind: 'command', threadId, jobId, parentCallId: payload.call_id || null, label: payload.command || `Command ${jobId}`, status: 'running' });
+      return;
+    }
+    if (payload.event !== 'finished') return;
+    const task = this.backgroundTasks.finish(taskId, { status: payload.state === 'failed' ? 'failed' : 'completed',
+      exit: Number.isFinite(payload.exit_code) ? payload.exit_code : null, tail: String(payload.tail || '') });
+    if (task && task.silent !== true) void this.deliverTask(task);
+  }
+  /** Quit or teammate deletion: stop every detached owner for one teammate. */
+  async cancelAgentWork(agent) {
+    if (!agent) return;
+    await agent.cancelAllSubagents?.().catch(() => {});
+    for (const job of agent.state?.jobs?.values?.() || []) {
+      if (job.done) continue;
+      job.stopped = true;
+      void killTree(job.child).catch(() => {});
+    }
+  }
+  backgroundTasksList(threadId) { return this.backgroundTasks.list(threadId); }
+  backgroundTaskStop(taskId) {
+    const task = this.backgroundTasks.get(taskId);
+    if (!task) return null;
+    if (task.kind === 'subagent') void this.agents.get(task.threadId)?._subagents?.cancelTask?.(task.taskId);
+    if (task.kind === 'command') {
+      const job = this.agents.get(task.threadId)?.state?.jobs?.get(String(task.jobId));
+      if (job && !job.done) { job.stopped = true; void killTree(job.child).catch(() => {}); }
+    }
+    this.denyTaskApprovals(task.taskId);
+    return this.backgroundTasks.cancel(taskId, { silent: true });
+  }
+
   /** Tell the panel exactly which results are still waiting for this teammate. */
   emitDeliveryState(id) {
     try {
@@ -1148,7 +1266,7 @@ export class DesktopEngine {
     if (!item) throw new Error('Teammate not found');
     if (this.agents.has(id)) return this.agents.get(id);
     const model = item.model && this.models.some(model => model.id === item.model) ? item.model : this.model;
-    const config = { ...this.config, model, desktopBackgroundJobs: true, [COMPUTER_DIRECT_CONFIG]: true, agentName: item.name, systemExtra: item.persona };
+    const config = { ...this.config, model, desktopBackgroundJobs: true, [COMPUTER_DIRECT_CONFIG]: true, agentName: item.name, systemExtra: item.persona, backgroundTasksDetached: true, subagentsBackgroundByDefault: true };
     config.contextWindow = modelContextWindow({ ...config, client: this.client, models: this.models });
     let project = '', projectId = null, selectedProject = null;
     if (item.projectId) {
@@ -1180,19 +1298,29 @@ export class DesktopEngine {
       disabledSkills: this.desktopSettings.data.disabledSkills || [],
       journal: turn => recordTurn(turn, { timeZone: config.timeZone, transform: this.secretHistory.clean }),
       confirm: (name, detail, metadata) => {
-        const ask = () => this.approvals.request(id, name, detail, metadata);
+        // A detached child may outlive the turn; its prompt cannot hang forever.
+        const timed = metadata?.background === true
+          ? { ...metadata, onRegistered: requestId => { const timer = setTimeout(() => this.approvals.respond(requestId, 'no'), TASK_APPROVAL_TIMEOUT_MS); timer.unref?.(); } }
+          : metadata;
+        const ask = () => this.approvals.request(id, name, detail, timed);
         return this.voiceObservers?.get(id)?.approval?.(name, ask) ?? ask();
       },
       // Child prompts, results and summaries reach the renderer and the channel
       // bridge, so scrub them exactly like parent output before emitting.
-      onSubagentEvent: event => this.emit(this.secretHistory.clean({ ...event, threadId: id, turnId: this.turnIds?.get(id) || null })),
+      onSubagentEvent: event => {
+        this.emit(this.secretHistory.clean({ ...event, threadId: id, turnId: this.turnIds?.get(id) || null }));
+        this.onBackgroundSubagentEvent(id, event);
+      },
       onCompaction: event => this.emit({ ...event, type: 'context-compaction', threadId: id }),
       subagentTransform: value => this.secretHistory?.clean ? this.secretHistory.clean(value) : value,
       print: () => {}, write: () => {},
     });
     agent.model = model;
     agent.state ||= {};
-    agent.state.onJobEvent = () => this.emit({ type: WORKSPACE_CHANGED_EVENT, threadId: id });
+    agent.state.onJobEvent = payload => {
+      this.onJobEvent(id, payload);
+      this.emit({ type: WORKSPACE_CHANGED_EVENT, threadId: id });
+    };
     const saved = this._savedThread(id);
     agent.messages.push(...saved.messages);
     agent.state.todos = saved.todos;
@@ -1247,10 +1375,12 @@ export class DesktopEngine {
 
   assistant() { return this._assistant ||= new DesktopAssistant(this); }
 
-  async send(id, text, attachments = null, { surface = 'desktop', voiceBrain, voiceObserver, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId } = {}) {
+  async send(id, text, attachments = null, { surface = 'desktop', voiceBrain, voiceObserver, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId, source, taskId } = {}) {
     const prompt = String(text || '').trim();
     if (this.turns.has(id)) throw new Error('This teammate is already replying');
-    if (this.config?.provider === CHATGPT_BROWSER_PROVIDER && this.chatgptBrowser?.kind === CHATGPT_BROWSER_PROVIDER) return this.sendBrowser(id, prompt, attachments, { surface, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId });
+    // A user-typed turn resets the automatic-continuation budget.
+    if (!source) this.taskContinuations.delete(id);
+    if (this.config?.provider === CHATGPT_BROWSER_PROVIDER && this.chatgptBrowser?.kind === CHATGPT_BROWSER_PROVIDER) return this.sendBrowser(id, prompt, attachments, { surface, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId, source, taskId });
     const agent = this.agentFor(id);
     agent.browserCredentialAllowed = surface === 'desktop';
     // Island turns answer in a compact card: the style flag rides the
@@ -1262,7 +1392,7 @@ export class DesktopEngine {
     if (voiceObserver) { this.voiceObservers ||= new Map(); this.voiceObservers.set(id, voiceObserver); }
     const turnId = randomUUID();
     this.turnIds.set(id, turnId);
-    this.emit({ type: 'turn-start', threadId: id, turnId, model: voiceBrain?.model || agent.model, text: this.secretHistory.clean(prompt), attachments: files.map(file => ({ name: file.name, image: Boolean(file.dataUrl) })) });
+    this.emit({ type: 'turn-start', threadId: id, turnId, model: voiceBrain?.model || agent.model, text: this.secretHistory.clean(prompt), attachments: files.map(file => ({ name: file.name, image: Boolean(file.dataUrl) })), ...(source ? { source } : {}), ...(taskId ? { taskId } : {}) });
     let currentMessageId = null;
     const callbacks = {
       onMessageStart: () => { this.browserManager.reportPhase('thinking', id); currentMessageId = randomUUID(); this.emit({ type: 'message-start', threadId: id, messageId: currentMessageId }); },
@@ -1329,12 +1459,13 @@ export class DesktopEngine {
       saveSession(this.sessionFile(id), { savedAt: new Date().toISOString(), model: agent.model, messages: agent.messages, todos: agent.state?.todos || [], projectId: agent.projectId, journaled: agent.journalComplete }, { transform: this.secretHistory.clean });
       this.turns.delete(id);
       this.turnIds.delete(id);
-      this.approvals.cancelThread(id);
+      this.approvals.cancelThread(id, entry => this.backgroundTasks.ownsApproval(entry));
       this.credentialRequests.cancelThread(id);
       this.browserManager.credentials?.clear?.(id);
       agent.browserCredentialAllowed = false;
       this.emit({ type: 'turn-end', threadId: id, turnId });
       void this.flushRoutineDeliveries(id).catch(err => this.emit({ type: 'scheduler-error', message: err.message }));
+      void this.flushTaskDeliveries(id).catch(err => this.emit({ type: 'task-error', threadId: id, message: err.message }));
       this.emit({ type: WORKSPACE_CHANGED_EVENT, threadId: id });
     });
     this.turns.set(id, work);
@@ -1456,7 +1587,7 @@ export class DesktopEngine {
     return buildHandoff({ objective, corrections, project, ...receipts }, { transform: this.secretHistory.clean });
   }
 
-  async sendBrowser(id, prompt, attachments, { surface, resumeOperationId, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId } = {}) {
+  async sendBrowser(id, prompt, attachments, { surface, resumeOperationId, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId, source, taskId } = {}) {
     if (assistantTaskId && !resumeOperationId) throw new Error('Continue this browser task through its saved native operation');
     const context = this.browserContext(id);
     if (!prompt && !attachments?.length) throw new Error('Write a message or attach a file first');
@@ -1471,7 +1602,7 @@ export class DesktopEngine {
     if (assistantTaskId) for (const state of this.browserToolStates?.values() ?? []) if (state.ownerThreadId === id) state.todos = structuredClone(task.record.checklist);
     const controller = new AbortController();
     this.browserControllers ??= new Map(); this.browserControllers.set(id, controller);
-    this.emit({ type: 'turn-start', threadId: id, turnId, model: this.chatgptBrowser.view().selectedModel ?? '', text: this.secretHistory.clean(prompt), attachments: uploads.map(file => ({ name: file.name, image: file.mimeType.startsWith('image/') })) });
+    this.emit({ type: 'turn-start', threadId: id, turnId, model: this.chatgptBrowser.view().selectedModel ?? '', text: this.secretHistory.clean(prompt), attachments: uploads.map(file => ({ name: file.name, image: file.mimeType.startsWith('image/') })), ...(source ? { source } : {}), ...(taskId ? { taskId } : {}) });
     this.emit({ type: 'message-start', threadId: id, messageId });
     const messages = [...saved.messages];
     let user = resumeOperationId ? messages.find(message => message.role === 'user' && message.browserOperationId === resumeOperationId) : null;
@@ -1515,16 +1646,17 @@ export class DesktopEngine {
       throw error;
     }).finally(() => {
       persist();
-      this.turns.delete(id); this.browserControllers.delete(id); this.browserTaskRuns.delete(id); this.approvals.cancelThread(id); this.credentialRequests.cancelThread(id);
+      this.turns.delete(id); this.browserControllers.delete(id); this.browserTaskRuns.delete(id); this.approvals.cancelThread(id, entry => this.backgroundTasks.ownsApproval(entry)); this.credentialRequests.cancelThread(id);
       this.emit({ type: 'message-end', threadId: id, messageId }); this.emit({ type: 'turn-end', threadId: id, turnId });
       // Same rule as a typed turn: results held during this turn are released now.
       void this.flushRoutineDeliveries(id).catch(err => this.emit({ type: 'scheduler-error', message: err.message }));
+      void this.flushTaskDeliveries(id).catch(err => this.emit({ type: 'task-error', threadId: id, message: err.message }));
     });
     this.turns.set(id, work); void work.catch(() => {}); return { turnId };
   }
 
   cancel(id) {
-    this.approvals.cancelThread(id);
+    this.approvals.cancelThread(id, entry => this.backgroundTasks.ownsApproval(entry));
     this.credentialRequests.cancelThread(id);
     this.browserManager.cancel(id);
     if (this.browserControllers?.has(id)) { this.browserControllers.get(id).abort(); return this.chatgptBrowser.cancel(id); }
@@ -1572,6 +1704,10 @@ export class DesktopEngine {
       this.cancel(id);
       await this.turns.get(id)?.catch(() => {});
     }
+    await this.cancelAgentWork(this.agents.get(id));
+    for (const task of this.backgroundTasks.list(id)) this.backgroundTasks.cancel(task.taskId);
+    for (const [taskId, task] of this.taskDeliveries) if (task.threadId === id) this.taskDeliveries.delete(taskId);
+    this.taskContinuations.delete(id);
     this.agents.delete(id);
     const removed = this.teammates.delete(id);
     if (removed) {
@@ -1587,8 +1723,10 @@ export class DesktopEngine {
     await this.scheduler?.stop();
     if (this.projectFileWatcher) { fs.unwatchFile(this.projectsFile, this.projectFileWatcher); this.projectFileWatcher = null; }
     await this.channels.stopAll().catch(() => {});
+    this.backgroundTasks.cancelAll();
     this.approvals.cancelAll();
     this.credentialRequests.cancelAll();
+    for (const agent of this.agents.values()) await this.cancelAgentWork(agent);
     for (const id of this.turns.keys()) this.agents.get(id)?.cancel();
     await this.browserManager.close();
     await this.mcp.closeAll();

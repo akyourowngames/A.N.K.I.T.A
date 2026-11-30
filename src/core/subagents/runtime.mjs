@@ -216,7 +216,7 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
     const cfg = config();
     const stepLimit = resolveStepLimit(args, cfg);
     const callLimit = clampInt(cfg.subagentMaxToolCalls, 1, SUBAGENT_LIMITS.maxToolCalls, SUBAGENT_DEFAULTS.toolCalls);
-    const approvalContext = { subagentId: id, subagentType: type, subagentDescription: description };
+    const approvalContext = { subagentId: id, subagentType: type, subagentDescription: description, ...(record.background ? { background: true } : {}) };
     return createAgent({
       client: parent.client,
       config: {
@@ -287,11 +287,13 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
     // Retain the current turn and unfinished earlier work. Completed handles
     // from older turns are removed by beginTurn after their results are queued.
     const record = { ...base, status: SUBAGENT_STATUS.queued, controller, inbox: [], result: null,
-      background: args.background === true, turn: turnNumber };
+      background: typeof args.background === 'boolean' ? args.background : cfg.subagentsBackgroundByDefault === true, turn: turnNumber };
     records.set(id, record);
-    if (record.background) emit({ ...base, type: SUBAGENT_EVENT.queued, prompt: capOutput(prompt, SUBAGENT_EVENT_RESULT_BYTES), depth });
+    if (record.background) emit({ ...base, type: SUBAGENT_EVENT.queued, background: true, prompt: capOutput(prompt, SUBAGENT_EVENT_RESULT_BYTES), depth });
     const onParentAbort = () => controller.abort(parentSignal.reason);
-    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+    // Detached (desktop) work is owned by the engine and must outlive the turn;
+    // blocking children still die with the request.
+    if (!record.background) parentSignal?.addEventListener('abort', onParentAbort, { once: true });
     const context = { id, type, preset, depth, description, prompt, signal, startedAt, parentCallId, args, cfg, record };
     record.promise = (async () => {
       let releaseSlot;
@@ -305,12 +307,13 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
         return envelope({ ...base, durationMs: Date.now() - startedAt, status: SUBAGENT_STATUS.failed, summary: message, error: message });
       } finally {
         releaseSlot?.();
-        parentSignal?.removeEventListener('abort', onParentAbort);
+        if (!record.background) parentSignal?.removeEventListener('abort', onParentAbort);
       }
     })().then(output => {
       record.result = JSON.parse(output);
       record.status = record.result.status;
-      if (!record.ended) emit({ ...record.result, type: SUBAGENT_EVENT.end });
+      const endedAt = Date.now();
+      if (!record.ended) emit({ ...record.result, type: SUBAGENT_EVENT.end, background: record.background, startedAt, endedAt });
       if (record.background) inbox.push({ kind: 'result', ...record.result });
       notifyProgress();
       return output;
@@ -351,10 +354,12 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
       void child.executionHost().cancel().catch(() => {});
     };
     const onParentAbort = () => stopChild();
+    // The child's own signal also carries explicit cancel/timeout decisions;
+    // parent-abort propagation is gated where that listener is attached.
     signal?.addEventListener('abort', onParentAbort, { once: true });
 
     emit({ type: SUBAGENT_EVENT.start, subagentId: id, parentCallId, subagentType: type, description,
-      prompt: capOutput(prompt, SUBAGENT_EVENT_RESULT_BYTES), depth });
+      prompt: capOutput(prompt, SUBAGENT_EVENT_RESULT_BYTES), depth, background: record.background });
 
     try {
       timer = setTimeout(() => { timedOut = true; stopChild(); }, timeoutMs);
@@ -399,7 +404,8 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
     });
 
     const event = { type: SUBAGENT_EVENT.end, subagentId: id, parentCallId, subagentType: type, description, status, summary,
-      usage: { ...child.sessionUsage }, durationMs: Date.now() - startedAt, transcript, toolsUsed: [...(child.ranThisTurn || [])], depth };
+      usage: { ...child.sessionUsage }, durationMs: Date.now() - startedAt, transcript, toolsUsed: [...(child.ranThisTurn || [])], depth,
+      background: record.background, startedAt, endedAt: Date.now() };
     emit(event);
     record.ended = true;
 
@@ -448,7 +454,25 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
     }
   }
 
-  function takeMessages() { return inbox.splice(0); }
+  function takeMessages() {
+    const items = inbox.splice(0);
+    // The parent consumed a child's result inside the turn: the engine must not
+    // deliver a second completion notice for the same task afterwards.
+    for (const item of items) if (item.kind === 'result') {
+      const record = records.get(item.subagentId);
+      if (record) record.deliveredToParent = true;
+    }
+    return items;
+  }
+
+  /** Drop a queued result the engine is delivering itself, so the next turn does not repeat it. */
+  function discardResult(id) {
+    for (let index = inbox.length - 1; index >= 0; index--) {
+      if (inbox[index].kind === 'result' && inbox[index].subagentId === id) inbox.splice(index, 1);
+    }
+    const record = records.get(id);
+    if (record) record.deliveredToParent = true;
+  }
 
   async function control(args = {}, ctx = {}, sender = null) {
     if (sender && (args.action !== 'send' || args.subagent_id !== SUBAGENT_PARENT_TARGET)) {
@@ -494,10 +518,18 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
       turnNumber++;
       for (const [id, record] of records) if (record.result && record.turn < turnNumber) records.delete(id);
     },
-    run, control, takeMessages,
+    run, control, takeMessages, discardResult,
     cancelAll: () => Promise.all([...records.values()].filter(record => !record.result)
       .map(record => control({ action: 'cancel', subagent_id: record.subagentId }))),
     hasPending: () => [...records.values()].some(record => record.background && !record.result),
+    hasForeground: () => [...records.values()].some(record => !record.background && !record.result),
+    wasDelivered: id => records.get(id)?.deliveredToParent === true,
+    list: () => [...records.values()].map(record => ({ ...(record.result || {}), subagentId: record.subagentId,
+      parentCallId: record.parentCallId, subagentType: record.subagentType, description: record.description,
+      status: record.status, background: record.background, turn: record.turn })),
+    cancelTask: id => control({ action: 'cancel', subagent_id: id }),
+    cancelForeground: () => Promise.all([...records.values()].filter(record => !record.background && !record.result)
+      .map(record => control({ action: 'cancel', subagent_id: record.subagentId }))),
     waitForProgress: async signal => {
       if (inbox.length || ![...records.values()].some(record => record.background && !record.result)) return;
       let wake;

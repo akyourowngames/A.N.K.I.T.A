@@ -7,6 +7,8 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+- **Background tasks.** Delegated sub-agents and long-running commands keep working after the turn that started them ends, including when the turn is stopped. When one finishes, Ankita receives a typed completion notice and continues the conversation automatically (queued behind a live turn, capped at three consecutive auto-turns). The chat header lists running tasks with a per-task Stop. Background work is cancelled on quit, not resumed after a restart. See [background tasks](docs/background-tasks.md).
+
 - **Phone security hardening.** Android now requires the scanned computer fingerprint (per-origin pins, no silent system-trust fallback); pairings without one are marked for re-pairing. Per-device request windows and an hourly turn budget return 429; session reads share a 256 KiB newest-first budget; revoked phones get a clear state; watches expire on a timer and release on unwatch; approvals record the answering device.
 - **Phone activity panel.** Settings → Phone shows which sessions each phone is watching, its last poll, counters for messages/approvals/stops/reads, and a short action log containing no message text or tool arguments.
 - **Phone push alerts.** Optional Expo push for approval-needed and finished turns, with assigned/all scope, dedupe, per-device interval and hourly caps, receipt handling, and automatic cleanup of unregistered tokens. See [phone push](docs/phone-push.md).

@@ -18,6 +18,7 @@ import { WorkspacePanel } from './components/WorkspacePanel';
 import { SubagentPanel } from './components/SubagentPanel';
 import { activityFromReceipt } from '../../shared/subagent-state.mjs';
 import type { SubagentActivity } from '../../shared/subagent-state.mjs';
+import { BACKGROUND_TASK_ACTIONS } from '../../shared/background-task.mjs';
 import { BrowserStage } from './components/BrowserStage';
 import { BROWSER_PREVIEW_POLL, publicBrowserView } from '../../shared/browser-progress.mjs';
 import { SecureStoreProvider } from './components/SecureStore';
@@ -438,6 +439,8 @@ export default function App() {
       onCommand={runCommand} commandsRevision={toolsRevision}
       chrome={state.chrome} sidebarOpen={sidebarOpen} reviewOpen={reviewOpen} browserRun={!browserScope && browserThreadId === state.selectedId ? browserView : null} onOpenBrowser={() => { setBrowserOpen(true); setReviewOpen(false); setSubagentOpen(false); }} onOpenBrowserPlugins={() => runCommand(DESKTOP_ACTIONS.browser)} onToggleSidebar={() => setSidebarOpen(open => !open)} onToggleReview={() => { setReviewOpen(open => !open); setBrowserOpen(false); setSubagentOpen(false); }} onProject={id => void assignProject(id)} onOpenProjects={() => setView('projects')}
       onSend={send} onStop={stop} onModel={model} onEdit={() => setDialog('edit')} onCreate={() => setDialog('create')} onClear={clear} onDelete={remove}
+      tasks={state.selectedId ? Object.values(state.tasks).filter(task => task.threadId === state.selectedId) : []}
+      onTaskStop={taskId => void window.ankita.invoke(BACKGROUND_TASK_ACTIONS.stop, { taskId })}
     />}
     {view === 'chat' && state.selectedId && <BrowserStage key={browserScope || state.selectedId} scope={browserScope} view={browserThreadId === state.selectedId ? browserView : null} visible={showBrowser} onView={setBrowserView} onStop={stopBrowser} onOpenSetup={() => setView('plugins')} />}
     {view === 'chat' && state.selectedId && jobSheet && (jobSheet.advanced ? <RoutineSheet key={jobSheet.id || 'new'} routine={threadJobs.find(job => job.id === jobSheet.id) || null} jobs={threadJobs} teammates={state.teammates} threadId={state.selectedId} onChoose={id => setJobSheet({ id, advanced: true })} onClose={() => editJob(jobSheet.id)} /> : <JobsPanel jobs={threadJobs} teammates={state.teammates} threadId={state.selectedId} selectedId={jobSheet.id} pending={threadDeliveries} onChoose={editJob} onEdit={id => setJobSheet({ id, advanced: true })} onWatch={job => { setJobSheet(null); void watchJob(job); }} onAsk={() => { setJobSheet(null); window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: 'Schedule a task: ' })); }} onClose={() => setJobSheet(null)} />)}

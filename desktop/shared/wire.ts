@@ -145,6 +145,13 @@ export type UpdateEvent =
   | { type: 'unsupported' }
   | { type: 'error'; message: string };
 
+export type BackgroundTask = {
+  taskId: string; kind: 'subagent' | 'command'; threadId: string; parentCallId?: string | null;
+  label: string; status: string; startedAt: number; endedAt: number | null; durationMs?: number;
+  exit?: number | null; jobId?: string | null; transcript?: string | null; tail?: string;
+  background?: true; capped?: boolean;
+};
+
 export type EngineEvent = (
   | { type: 'assistant-task-changed'; threadId: string; taskId: string }
   | { type: 'assistant-knowledge-changed' }
@@ -158,6 +165,9 @@ export type EngineEvent = (
   | { type: 'routine-run-start' | 'routine-run-step' | 'routine-run-end' | 'routine-queued'; threadId: string; routineId: string; runId: string; scope?: string; step?: number; detail?: string; reason?: string; status?: string }
   // Authoritative refresh of the waiting-result list for one teammate.
   | { type: 'routine-delivery-state'; threadId: string; pending: { runId: string; routineId: string; name: string; status: string; at: string }[] }
+  | ({ type: 'task-started' | 'task-end' } & BackgroundTask)
+  | { type: 'task-queued'; threadId: string; taskId: string; kind: 'subagent' | 'command'; label: string }
+  | { type: 'task-capped' | 'task-error'; threadId: string; taskId?: string; label?: string; message?: string }
   | ({ type: 'routine-result'; messageId: string; content: string } & JobReceipt)
   | { type: 'routine-failed'; threadId?: string; routineId: string; status: string; text?: string }
   | { type: 'routine-approval-ended'; requestId: string; routineId: string; threadId: string; outcome: string }
@@ -181,8 +191,8 @@ export type EngineEvent = (
   | { type: 'approval-resolved'; requestId: string; threadId?: string }
   | { type: 'workspace-changed'; threadId: string; open?: boolean }
   | { type: 'model-changed'; threadId: string; model: string }
-  | { type: 'turn-start'; threadId: string; turnId: string; model: string; text: string; source?: 'routine' | 'voice'; attachments?: { name: string; image?: boolean }[] }
-  | { type: 'turn-end'; threadId: string; turnId: string; source?: 'voice' }
+  | { type: 'turn-start'; threadId: string; turnId: string; model: string; text: string; source?: 'routine' | 'voice' | 'task'; taskId?: string; attachments?: { name: string; image?: boolean }[] }
+  | { type: 'turn-end'; threadId: string; turnId: string; source?: 'voice' | 'task' }
   | { type: 'skills-loaded'; threadId: string; turnId: string; names: string[] }
   | { type: 'context-compaction'; threadId: string; phase: 'started' | 'completed' | 'skipped'; summary?: string; beforeMessages?: number; afterMessages?: number }
   | { type: 'message-start' | 'message-end' | 'message-reset'; threadId: string; messageId: string }
