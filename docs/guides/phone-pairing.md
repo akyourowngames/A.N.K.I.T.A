@@ -141,3 +141,11 @@ Not verified in this environment:
   a debug-only network security config that also trusts user CAs.
 - The desktop was not packaged and paired from an installed build.
 - The separate persistent-work service was not connected or tested.
+
+## Permission modes from a phone or channel
+
+A paired phone or connected channel sends work through the chat's effective
+permission mode. **Full access is never inherited by the phone or channel
+surfaces**; they are capped at Auto/Ask, and an unanswered detached approval is
+denied after one hour. For a shared channel (for example a group bot), keep the
+chat on Ask every time.

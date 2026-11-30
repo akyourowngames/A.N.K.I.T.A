@@ -566,6 +566,11 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
       const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] });
       return result.canceled ? null : result.filePaths[0] || null;
     }
+    case 'chooseWorkspaceFolder': {
+      const result = await dialog.showOpenDialog(window, { title: 'Choose a folder for this chat', properties: ['openDirectory'] });
+      if (result.canceled || !result.filePaths[0]) return null;
+      return current.createProjectFromFolder(payload?.threadId, result.filePaths[0]);
+    }
     case 'createProject': return current.createProject(payload);
     case 'updateProject': return current.updateProject(payload.id, payload.patch);
     case 'assignProject': return current.assignProject(payload.id, payload.projectId);

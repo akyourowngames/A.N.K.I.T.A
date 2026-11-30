@@ -154,14 +154,14 @@ test('transcript retention keeps the newest child runs and never touches teammat
 });
 
 test('delegate_task is discovered only for eligible foreground parents', async () => {
-  const agent = new Agent({ client: {}, config: CONFIG({ tools: true, memoryConsolidation: false }), contextWindow: 32768, skillsEnabled: false,
+  const agent = new Agent({ client: {}, config: CONFIG({ tools: true, memoryConsolidation: false, contextWindow: 131072, contextWindowExplicit: true }), skillsEnabled: false,
     workspacePath: SANDBOX, print: () => {}, write: () => {} });
   assert.ok(!agent.currentSpecs().some(spec => spec.function.name === registry.SUBAGENT_TOOL));
   assert.match(agent.messages[0].content, /subagents: delegate_task/);
   await agent.runToolCall({ id: 'discover', type: 'function', function: { name: 'find_tools', arguments: JSON.stringify({ query: 'delegate' }) } });
   assert.ok(agent.currentSpecs().some(spec => spec.function.name === registry.SUBAGENT_TOOL));
 
-  const job = new Agent({ client: {}, config: CONFIG({ tools: true, backgroundJob: true, memoryConsolidation: false }), contextWindow: 32768, skillsEnabled: false,
+  const job = new Agent({ client: {}, config: CONFIG({ tools: true, backgroundJob: true, memoryConsolidation: false, contextWindow: 131072, contextWindowExplicit: true }), skillsEnabled: false,
     workspacePath: SANDBOX, print: () => {}, write: () => {} });
   assert.doesNotMatch(job.messages[0].content, /subagents: delegate_task/);
   const backgroundDiscovery = await job.runToolCall({ id: 'discover', type: 'function', function: { name: 'find_tools', arguments: JSON.stringify({ query: 'delegate' }) } });

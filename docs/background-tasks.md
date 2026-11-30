@@ -44,6 +44,34 @@ Completion notices render as a system card, never as a user bubble.
   survive a restart; records still marked `running` on boot become
   `interrupted`, and no continuation is started for them.
 
+## What the card shows
+
+A structured card appears when the task ends, before the follow-up turn: title,
+command or sub-agent, status, duration, exit code, finished time, workspace
+folder, the original prompt/command, any error, and a collapsible output tail
+with copy. The raw JSON payload and internal policy text are never rendered. A
+dismissed card does not reappear.
+
+The automatic follow-up waits about a second so the card can be read. The
+composer stays usable during that pause: typing queues the message, which is
+sent after the update. If the user starts a turn in that window, it wins and the
+completion waits for it.
+
+Automatic notices are excluded from memory consolidation, journaling and recall;
+they are evidence for the model, not facts about the user.
+
+## Workspace and memory
+
+File, command, Git and delegation tools require a chosen workspace folder in an
+interactive chat. Without one they are not advertised and refuse with a clear
+"choose a folder" message. Detached children inherit the workspace boundaries,
+and a background turn no longer inherits the parent's finished assistant-task
+checkpoint, so its tools keep working after the parent turn ends.
+
+Permission modes apply here too: Ask asks, Auto runs workspace edits and safe
+workspace commands, and Full access is opt-in. A detached child never silently
+inherits Full access.
+
 ## Approvals
 
 A background child that asks for approval keeps that prompt after the parent

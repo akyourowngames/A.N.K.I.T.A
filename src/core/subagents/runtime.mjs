@@ -214,6 +214,10 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
 
   function createChild({ id, type, preset, depth, description, args, record }) {
     const cfg = config();
+    // Full access is an explicit user grant for this chat's foreground work; a
+    // detached child or remote surface never silently inherits it.
+    const parentMode = parent.config?.permissionMode || parent.toolContext?.permissionMode;
+    const childMode = parentMode === 'full' ? 'auto' : parentMode;
     const stepLimit = resolveStepLimit(args, cfg);
     const callLimit = clampInt(cfg.subagentMaxToolCalls, 1, SUBAGENT_LIMITS.maxToolCalls, SUBAGENT_DEFAULTS.toolCalls);
     const approvalContext = { subagentId: id, subagentType: type, subagentDescription: description, ...(record.background ? { background: true } : {}) };
@@ -226,6 +230,7 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
         // Defense in depth: depth checks also run here, but a child must never
         // advertise or execute delegation even if a parent is misconfigured.
         subagentsEnabled: false,
+        permissionMode: childMode,
         maxToolSteps: stepLimit,
         maxToolCalls: callLimit,
       },
@@ -236,8 +241,11 @@ export function createSubagentRuntime({ parent, createAgent, toolNames = [] }) {
       projectId: parent.projectId ?? null,
       workspacePath: parent.workspacePath ?? null,
       allowedTools: new Set(resolveTools(preset, toolNames)),
-      toolContext: { ...(parent.toolContext ?? {}), ...approvalContext,
-        assistantTaskRun: (parent.assistantTaskRun || parent.toolContext?.assistantTaskRun)?.scope?.(id),
+      toolContext: { ...(parent.toolContext ?? {}), ...approvalContext, permissionMode: childMode,
+        // Checkpoints belong to the parent turn. Detached work outlives that
+        // turn, so it must never inherit a finished task run; its evidence is
+        // the transcript and streamed events instead.
+        assistantTaskRun: record.background ? null : (parent.assistantTaskRun || parent.toolContext?.assistantTaskRun)?.scope?.(id),
         subagentControl: args => control(args, {}, record),
         takeSubagentMessages: () => record.inbox.splice(0),
       },

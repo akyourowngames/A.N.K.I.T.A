@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DesktopEngine } from '../../desktop/electron/engine.mjs';
+import { DesktopEngine, threadMessages } from '../../desktop/electron/engine.mjs';
 import { BackgroundTasks } from '../../desktop/electron/background-tasks.mjs';
 import { TASK_COMPLETION_LABEL, TASK_CONTINUATION_MAX } from '../../desktop/shared/background-task.mjs';
 
@@ -13,6 +13,7 @@ function fixture(t) {
   const engine = new DesktopEngine({ teammateFile: path.join(dir, 'teammates.json'), sessionsDir: dir, config: {}, mcp: {} });
   engine.teammates.load();
   const sent = [];
+  engine.taskResumeDelayMs = 0;
   engine.send = async (id, text, attachments, options = {}) => {
     sent.push({ id, text, options });
     return { turnId: `turn-${sent.length}` };
@@ -91,6 +92,7 @@ test('a completion resumes through the real send path with the task source', asy
   const engine = new DesktopEngine({ teammateFile: path.join(dir, 'teammates.json'), sessionsDir: dir, config: {}, mcp: {} });
   engine.teammates.load();
   engine.client = {};
+  engine.taskResumeDelayMs = 0;
   const prompts = [];
   const agent = {
     model: 'm', messages: [], config: {}, state: { todos: [] }, contextWindow: 32768,
@@ -160,4 +162,29 @@ test('persisted running tasks are marked interrupted on the next start', t => {
   const reloaded = new BackgroundTasks({ file });
   assert.equal(reloaded.get('stale').status, 'interrupted');
   assert.equal(reloaded.runningFor('chief').length, 0);
+});
+
+test('task records migrate from the legacy array and keep new fields', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-task-v1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'background-tasks.json');
+  fs.writeFileSync(file, JSON.stringify([{ taskId: 'legacy', kind: 'command', threadId: 'chief', label: 'old', status: 'running', startedAt: 1 }]));
+  const service = new BackgroundTasks({ file });
+  const record = service.get('legacy');
+  assert.equal(record.status, 'interrupted');
+  assert.equal(record.prompt, '');
+  assert.equal(record.error, null);
+  service.start({ taskId: 'fresh', kind: 'command', threadId: 'chief', label: 'new' });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).version, 2);
+});
+
+test('automatic notices are stripped from the reloaded transcript', () => {
+  const rows = threadMessages([
+    { role: 'user', content: '[Automatic task completion - not a user message]\n{"kind":"command"}\npolicy', automatic: true, taskId: 'task-1' },
+    { role: 'assistant', content: 'Done.' },
+  ]);
+  assert.equal(rows[0].content, '');
+  assert.equal(rows[0].automatic, true);
+  assert.equal(rows[0].taskId, 'task-1');
+  assert.equal(rows[1].content, 'Done.');
 });

@@ -11,8 +11,9 @@ import { PhonePairingSettings } from './PhonePairingSettings';
 import { ChannelsSettings } from './ChannelsSettings';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 import { VoiceSettings } from './voice/VoiceSettings';
+import { PermissionsSettings } from './PermissionsSettings';
 
-export type SettingsTab = 'model' | 'providers' | 'profile' | 'images' | 'channels' | 'phone' | 'background' | 'privacy' | 'appearance' | 'about' | 'voice' | 'personality';
+export type SettingsTab = 'model' | 'providers' | 'profile' | 'images' | 'channels' | 'phone' | 'background' | 'permissions' | 'privacy' | 'appearance' | 'about' | 'voice' | 'personality';
 
 const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'model', label: 'Model', icon: 'cube' },
@@ -24,6 +25,7 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'channels', label: 'Channels', icon: 'broadcast' },
   { id: 'phone', label: 'Phone', icon: 'phone' },
   { id: 'background', label: 'Background jobs', icon: 'clock' },
+  { id: 'permissions', label: 'Permissions', icon: 'lock' },
   { id: 'privacy', label: 'Privacy', icon: 'shield' },
   { id: 'appearance', label: 'Appearance', icon: 'palette' },
   { id: 'about', label: 'About', icon: 'info' },
@@ -217,6 +219,7 @@ export function SettingsDialog({ tab, onTab, onClose, preferences, models, teamm
         <div className="settings-scroll" key={tab}>
           {tab === 'personality' && <PersonalitySettings />}
           {tab === 'voice' && <VoiceSettings preferences={preferences} onSaved={onSaved} />}
+          {tab === 'permissions' && <PermissionsSettings preferences={preferences} onSaved={onSaved} />}
           {tab === 'model' && <div className="settings-content">
             <div className="settings-heading"><span className="settings-heading-icon"><Icon name="cube" size={20} /></span><h1 id="settings-title">Model</h1><p>Choose the default model for new conversations.</p></div>
             <section className="settings-panel settings-model-choice"><div className="settings-section-lead"><span className="settings-section-symbol"><Icon name="cube" size={19} /></span><div><h2>Conversation model</h2><p>Your starting point for new teammates.</p></div><span className="settings-value-tag">{providers.find(item => item.id === preferences.provider)?.name || preferences.provider}</span></div><label className="settings-label" htmlFor="settings-model">Default model</label>

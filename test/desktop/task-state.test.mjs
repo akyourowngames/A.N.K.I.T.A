@@ -5,12 +5,26 @@ import { initialState, reducer } from '../../desktop/renderer/src/state/store.ts
 const base = () => ({ ...initialState, selectedId: 'chief', threads: { chief: [] }, running: {} });
 const event = value => ({ type: 'event', event: value });
 
-test('an automatic task turn enters the transcript so it can render as a card', () => {
-  const text = '[Automatic task completion - not a user message]';
-  const next = reducer(base(), event({ type: 'turn-start', threadId: 'chief', turnId: 't1', model: 'm', text, source: 'task' }));
+test('a completed task adds one quiet card and its turn adds no user bubble', () => {
+  let next = reducer(base(), event({ type: 'task-end', taskId: 'task-1', kind: 'command', threadId: 'chief', label: 'build', status: 'completed', startedAt: 1, endedAt: 2, exit: 0 }));
   assert.equal(next.threads.chief.length, 1);
-  assert.equal(next.threads.chief[0].content, text);
+  assert.equal(next.threads.chief[0].content, '');
+  assert.equal(next.threads.chief[0].automatic, true);
+  assert.equal(next.threads.chief[0].taskId, 'task-1');
+  next = reducer(next, event({ type: 'turn-start', threadId: 'chief', turnId: 't1', model: 'm', text: '[Automatic task completion - not a user message]', source: 'task', taskId: 'task-1' }));
+  assert.equal(next.threads.chief.length, 1, 'the automatic turn reuses the card, never a bubble');
+  assert.equal(next.runningSource.chief, 'task');
   assert.equal(next.running.chief, true);
+});
+
+test('a stopped task does not add a completion card', () => {
+  const next = reducer(base(), event({ type: 'task-end', taskId: 'task-2', kind: 'command', threadId: 'chief', label: 'build', status: 'cancelled', startedAt: 1, endedAt: 2 }));
+  assert.equal(next.threads.chief.length, 0);
+});
+
+test('loading stored tasks hydrates the task map', () => {
+  const next = reducer(base(), { type: 'tasks-loaded', tasks: [{ taskId: 'a', kind: 'command', threadId: 'chief', label: 'build', status: 'completed', startedAt: 1, endedAt: 2 }] });
+  assert.equal(next.tasks.a.status, 'completed');
 });
 
 test('a normal user turn still adds its bubble', () => {

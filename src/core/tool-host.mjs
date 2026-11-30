@@ -1,4 +1,7 @@
 import { specs, get, needsApproval, isReadOnly, displayArgs } from '../../tools/index.mjs';
+import { NEEDS_WORKSPACE, WORKSPACE_TOOLS } from './workspace-tools.mjs';
+import { permissionDecision } from './permission-policy.mjs';
+import { permissionModeOf } from '../../desktop/shared/permissions.mjs';
 import { DEFAULT_TOOL_OUTPUT_BYTES } from './config.mjs';
 import { capOutput } from '../../tools/shared/_shared.mjs';
 import { redactText, configuredSecrets } from './redact.mjs';
@@ -94,10 +97,12 @@ export class ToolHost {
   }
   specs(surface = NATIVE_TOOL_SURFACES.core) {
     const ctx = this.currentContext();
+    const workspaceMissing = ctx.workspaceMissing === true || ctx.config?.workspaceMissing === true;
     if (!Object.values(NATIVE_TOOL_SURFACES).includes(surface)) throw new Error('Unknown native tool surface');
     const coreAllTools = surface === NATIVE_TOOL_SURFACES.core && ctx.coreAllTools === true;
     const browserSubagents = ctx.browserSubagents === true && typeof ctx.runSubagent === 'function';
     const local = specs.filter(spec => (coreAllTools || !NATIVE_CONNECTION_MANAGEMENT_TOOLS.has(spec.function.name)) &&
+      !(workspaceMissing && WORKSPACE_TOOLS.has(spec.function.name)) &&
       (coreAllTools || spec.function.name === TOOL_DISCOVERY_NAME || !DESKTOP_OWNED_TOOLS.has(spec.function.name)) &&
       (!ctx.allowedTools || ctx.allowedTools.has(spec.function.name)) &&
       (spec.function.name !== SUBAGENT_TOOL || Boolean(ctx.runSubagent)) &&
@@ -172,6 +177,7 @@ export class ToolHost {
     if (ctx.allowedTools && !ctx.allowedTools.has(name)) return textResult(ctx.backgroundToolScope
       ? 'Error: This tool is not available in background browser jobs.'
       : 'Error: This tool is not available in this execution context.');
+    if ((ctx.workspaceMissing === true || config.workspaceMissing === true) && WORKSPACE_TOOLS.has(name)) return textResult(NEEDS_WORKSPACE);
     this.onEvent?.({ type: TOOL_HOST_EVENT.call, call });
     let result, admitted = false;
     try {
@@ -217,7 +223,8 @@ export class ToolHost {
       return deniedTier(decision, mcp, name);
     }
     if (direct) mcp.recordTierDecision?.(name, 'allowed');
-    if (!direct && mcp.needsApproval(name, args) && !automaticApproval(ctx)) {
+    const automatic = automaticApproval(ctx) || permissionModeOf(ctx) === 'full';
+    if (!direct && mcp.needsApproval(name, args) && !automatic) {
       const ok = await this.approve(name, mcp.approvalDetail(name, args), ctx.signal);
       mcp.recordTierDecision?.(name, ok === true ? 'allowed' : 'denied');
       if (ctx.signal.aborted) return textResult(CANCELLED);
@@ -257,9 +264,13 @@ export class ToolHost {
       if (ctx.config.browserEvidenceRetention === true) state.browserEvidence = captureBrowserEvidence(state.browserEvidence, result, call.id);
       if (ctx.config.browserProgressTracking === true) state.browserProgress = recordBrowserProgress(state.browserProgress, result, { maxRepeats: MAX_REPEAT_CALLS });
     };
-    const automatic = automaticApproval(ctx);
+    const legacyAuto = automaticApproval(ctx);
+    const mode = permissionModeOf(ctx);
+    const decision = permissionDecision(ctx, tool.name, args);
     if (native ? needsApproval(tool.name, args, ctx) : runtimeToolFlag(tool, 'needsApproval', args, ctx) !== false) {
-      if (automatic && tool.neverAutoApprove?.(args, ctx) === true) return textResult(`Error: ${tool.name} can change approval settings, which auto-approve is not allowed to do. Ask the user to run it interactively.`);
+      const neverAuto = tool.neverAutoApprove?.(args, ctx) === true;
+      if (neverAuto && !legacyAuto && mode === 'auto') return textResult(`Error: ${tool.name} can change approval settings, which auto-approve is not allowed to do. Ask the user to run it interactively.`);
+      const automatic = legacyAuto || (decision === 'allow' && !neverAuto);
       const preview = tool.approval ? await tool.approval(args, ctx, ctx.ui) : null;
       const detail = redactText(typeof preview === 'string' && preview.trim() ? preview :
         `${tool.name}\n\n${JSON.stringify(displayArgs(tool.name, args, ctx), null, 2)}`, { secrets: configuredSecrets(process.env, ctx.config) });

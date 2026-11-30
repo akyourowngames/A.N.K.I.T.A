@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import type { BrowserSessionView, ChatMessage, DesktopPreferences, DesktopSettingsResult, MenuCommand, Model, Project, Teammate, UpdateEvent, Routine } from '../../shared/wire';
+import type { BackgroundTask, BrowserSessionView, ChatMessage, DesktopPreferences, DesktopSettingsResult, MenuCommand, Model, PermissionMode, Project, Teammate, UpdateEvent, Routine } from '../../shared/wire';
 import { reducer, initialState } from './state/store';
 import { Sidebar } from './components/Sidebar';
 import { ChatPane } from './components/ChatPane';
 import { ApprovalDialog } from './components/ApprovalDialog';
 import { TeammateDialog } from './components/TeammateDialog';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { FullAccessDialog } from './components/FullAccessDialog';
 import { UpdateBanner } from './components/UpdateBanner';
 import { VersionMismatchNotice } from './components/VersionMismatchNotice';
 import { SettingsDialog, type SettingsTab } from './components/SettingsDialog';
@@ -83,6 +84,7 @@ export default function App() {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [subagentFocus, setSubagentFocus] = useState<string | null>(null);
   const [subagentOpen, setSubagentOpen] = useState(false);
+  const [fullAccessOpen, setFullAccessOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserView, setBrowserView] = useState<BrowserSessionView | null>(null);
   const [browserThreadId, setBrowserThreadId] = useState<string | null>(null);
@@ -93,7 +95,7 @@ export default function App() {
   const editJob = useCallback((id?: string) => { setJobSheet({ id }); setReviewOpen(false); setBrowserOpen(false); setSubagentOpen(false); }, []);
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
   const [toolsRevision, setToolsRevision] = useState(0);
-  const [preferences, setPreferences] = useState<DesktopPreferences>({ provider: 'kilo', model: '', customApiBase: '', appearance: 'graphite', contextWindow: 0, maxTokens: 0, imageApiBase: '', imageModel: 'gpt-image-1', username: '', timeZone: '', profileSetupDone: false, hasImageApiKey: false, hasUnsplashAccessKey: false, hasPixabayApiKey: false, hasCustomApiKey: false, hasGroqKey: false, hasKiloKey: false, hasComposioKey: false });
+  const [preferences, setPreferences] = useState<DesktopPreferences>({ provider: 'kilo', model: '', customApiBase: '', appearance: 'graphite', contextWindow: 0, maxTokens: 0, permissionMode: 'auto', permissionModeConfirmedAt: null, imageApiBase: '', imageModel: 'gpt-image-1', username: '', timeZone: '', profileSetupDone: false, hasImageApiKey: false, hasUnsplashAccessKey: false, hasPixabayApiKey: false, hasCustomApiKey: false, hasGroqKey: false, hasKiloKey: false, hasComposioKey: false });
   const [version, setVersion] = useState(__ANKITA_VERSION__);
   const [secretNotice, setSecretNotice] = useState('');
   const closeSettings = useCallback(() => setSettingsTab(null), []);
@@ -118,6 +120,13 @@ export default function App() {
   }, []);
 
   useEffect(() => { saveUi({ sidebarOpen }); }, [sidebarOpen]);
+  useEffect(() => {
+    let alive = true;
+    void window.ankita.invoke<BackgroundTask[]>('backgroundTasksList')
+      .then(tasks => { if (alive) dispatch({ type: 'tasks-loaded', tasks }); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
   useEffect(() => { saveUi({ sidebarWidth }); }, [sidebarWidth]);
   useEffect(() => { document.documentElement.dataset.theme = preferences.appearance; }, [preferences.appearance]);
   useEffect(() => { selectedIdRef.current = state.selectedId; }, [state.selectedId]);
@@ -378,6 +387,37 @@ export default function App() {
     void window.ankita.invoke(action === 'clear' ? 'clearThread' : 'deleteTeammate', { id }).catch(err => dispatch({ type: 'event', event: { type: 'error', threadId: id, message: err.message } }));
   };
   const model = (modelId: string) => { if (selected) void window.ankita.invoke('setModel', { id: selected.id, modelId }).catch(err => dispatch({ type: 'event', event: { type: 'error', threadId: selected.id, message: err.message } })); };
+  const applyPermission = useCallback(async (mode: PermissionMode) => {
+    if (!state.selectedId) return;
+    try {
+      await window.ankita.invoke('updateTeammate', { id: state.selectedId, patch: {
+        permissionMode: mode, ...(mode === 'full' ? { permissionModeConfirmedAt: Date.now() } : {}),
+      } });
+      const teammates = await window.ankita.invoke<Teammate[]>('listTeammates');
+      dispatch({ type: 'teammates-loaded', teammates });
+    } catch (error) {
+      console.error('Could not change the permission mode', error);
+    }
+  }, [state.selectedId]);
+  const requestPermission = useCallback((mode: PermissionMode) => {
+    if (mode === 'full') { setFullAccessOpen(true); return; }
+    void applyPermission(mode);
+  }, [applyPermission]);
+
+  const chooseFolder = useCallback(async () => {
+    if (!state.selectedId) return;
+    try {
+      const project = await window.ankita.invoke<Project | null>('chooseWorkspaceFolder', { threadId: state.selectedId });
+      if (!project) return;
+      const teammates = await window.ankita.invoke<Teammate[]>('listTeammates');
+      dispatch({ type: 'teammates-loaded', teammates });
+      await refreshProjects();
+      setWorkspaceRevision(value => value + 1);
+    } catch (error) {
+      console.error('Could not choose a workspace folder', error);
+    }
+  }, [state.selectedId, refreshProjects]);
+
   const assignProject = useCallback(async (projectId: string | null) => {
     if (!state.selectedId) return;
     try {
@@ -441,12 +481,17 @@ export default function App() {
       onSend={send} onStop={stop} onModel={model} onEdit={() => setDialog('edit')} onCreate={() => setDialog('create')} onClear={clear} onDelete={remove}
       tasks={state.selectedId ? Object.values(state.tasks).filter(task => task.threadId === state.selectedId) : []}
       onTaskStop={taskId => void window.ankita.invoke(BACKGROUND_TASK_ACTIONS.stop, { taskId })}
+      onChooseFolder={chooseFolder}
+      permissionMode={selected?.permissionMode || preferences?.permissionMode || 'auto'}
+      onPermission={requestPermission}
+      taskRunning={Boolean(state.selectedId && state.runningSource[state.selectedId] === 'task')}
     />}
     {view === 'chat' && state.selectedId && <BrowserStage key={browserScope || state.selectedId} scope={browserScope} view={browserThreadId === state.selectedId ? browserView : null} visible={showBrowser} onView={setBrowserView} onStop={stopBrowser} onOpenSetup={() => setView('plugins')} />}
     {view === 'chat' && state.selectedId && jobSheet && (jobSheet.advanced ? <RoutineSheet key={jobSheet.id || 'new'} routine={threadJobs.find(job => job.id === jobSheet.id) || null} jobs={threadJobs} teammates={state.teammates} threadId={state.selectedId} onChoose={id => setJobSheet({ id, advanced: true })} onClose={() => editJob(jobSheet.id)} /> : <JobsPanel jobs={threadJobs} teammates={state.teammates} threadId={state.selectedId} selectedId={jobSheet.id} pending={threadDeliveries} onChoose={editJob} onEdit={id => setJobSheet({ id, advanced: true })} onWatch={job => { setJobSheet(null); void watchJob(job); }} onAsk={() => { setJobSheet(null); window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: 'Schedule a task: ' })); }} onClose={() => setJobSheet(null)} />)}
     {view === 'chat' && state.selectedId && <WorkspacePanel threadId={state.selectedId} revision={workspaceRevision} visible={reviewOpen && !subagentPanelOpen} onClose={() => setReviewOpen(false)} />}
     {view === 'chat' && state.selectedId && <SubagentPanel activities={subagentActivities} focus={subagentFocus} visible={subagentPanelOpen} onFocus={key => { setSubagentFocus(key); setSubagentOpen(true); }} onClose={() => setSubagentOpen(false)} onStop={stop} />}
     {dialog && <TeammateDialog teammate={dialog === 'edit' ? selected : null} projects={projects} onSave={saveTeammate} onClose={() => setDialog(null)} />}
+    {fullAccessOpen && <FullAccessDialog onCancel={() => setFullAccessOpen(false)} onConfirm={() => { setFullAccessOpen(false); void applyPermission('full'); }} />}
     {confirm && <ConfirmDialog action={confirm.action} name={confirm.name} onCancel={() => setConfirm(null)} onConfirm={confirmAction} jobsCount={state.jobs.filter(job => job.threadId === confirm.id).length} onRehome={() => { const job = state.jobs.find(item => item.threadId === confirm.id); setConfirm(null); if (job) editJob(job.id); }} />}
     {settingsTab && <SettingsDialog tab={settingsTab} onTab={setSettingsTab} onClose={closeSettings} preferences={preferences} models={state.models} teammates={state.teammates} selectedThreadId={state.selectedId} jobs={state.jobs} onOpenJobs={job => { const ownerId = job ? job.ownerMissing ? job.deliveryThreadId : job.threadId : state.selectedId || state.teammates[0]?.id; if (!ownerId) return; dispatch({ type: 'select', id: ownerId }); setView('chat'); closeSettings(); editJob(job?.id); }} version={version} onSaved={(result: DesktopSettingsResult) => { setPreferences(result.preferences); dispatch({ type: 'event', event: { type: 'settings-updated', ...result } }); }} />}
     {state.approvals[0] && <ApprovalDialog approval={state.approvals[0]} onAnswer={answer} />}

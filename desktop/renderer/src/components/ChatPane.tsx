@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { BackgroundTask, BrowserSessionView, ChatMessage, Model, Project, Teammate, Routine } from '../../../shared/wire';
+import type { BackgroundTask, BrowserSessionView, ChatMessage, Model, PermissionMode, Project, Teammate, Routine } from '../../../shared/wire';
+import { PERMISSION_LABELS, PERMISSION_MODES, PERMISSION_SUMMARIES } from '../../../shared/permissions.mjs';
 import type { SubagentActivity } from '../../../shared/subagent-state.mjs';
 import type { Usage } from '../state/store';
 import { Composer } from './Composer';
@@ -23,8 +24,9 @@ const STARTERS = [
   { icon: 'chat', label: 'Explore an idea', text: 'Help me explore an idea: ' },
 ]; // User-editable draft starters; none starts a model request.
 
-export function ChatPane({ teammate, messages, running, models, projects, defaultModel, provider, usage, loadedSkills, chrome, sidebarOpen, reviewOpen, browserRun, onToggleSidebar, onToggleReview, onOpenBrowser, onOpenBrowserPlugins, onProject, onOpenProjects, onSend, onStop, onModel, onEdit, onCreate, onClear, onDelete, jobs, onEditJob, onCommand, commandsRevision, subagents, subagentOpen, onToggleSubagent, onOpenSubagent, voicePanel, onVoice, tasks = [], onTaskStop }: {
-  tasks?: BackgroundTask[]; onTaskStop: (taskId: string) => void;
+export function ChatPane({ teammate, messages, running, models, projects, defaultModel, provider, usage, loadedSkills, chrome, sidebarOpen, reviewOpen, browserRun, onToggleSidebar, onToggleReview, onOpenBrowser, onOpenBrowserPlugins, onProject, onOpenProjects, onSend, onStop, onModel, onEdit, onCreate, onClear, onDelete, jobs, onEditJob, onCommand, commandsRevision, subagents, subagentOpen, onToggleSubagent, onOpenSubagent, voicePanel, onVoice, tasks = [], onTaskStop, onChooseFolder, permissionMode = 'auto', onPermission, taskRunning = false }: {
+  tasks?: BackgroundTask[]; onTaskStop: (taskId: string) => void; onChooseFolder: () => void;
+  permissionMode?: PermissionMode; onPermission: (mode: PermissionMode) => void; taskRunning?: boolean;
   voicePanel?: ReactNode; onVoice?: () => void;
   jobs: Routine[]; onEditJob: (id?: string) => void;
   teammate: Teammate | null; messages: ChatMessage[]; running: boolean; models: Model[]; defaultModel: string; provider?: string;
@@ -40,6 +42,8 @@ export function ChatPane({ teammate, messages, running, models, projects, defaul
   const [menu, setMenu] = useState(false);
   const [projectMenu, setProjectMenu] = useState(false);
   const [tasksMenu, setTasksMenu] = useState(false);
+  const [permissionMenu, setPermissionMenu] = useState(false);
+  const [queuedSend, setQueuedSend] = useState<{ text: string; attachments?: { name: string; data: string; kind?: 'document'; images?: string[] }[] } | null>(null);
   const [helperOpen, setHelperOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const scroll = useRef<HTMLDivElement>(null);
@@ -82,6 +86,13 @@ export function ChatPane({ teammate, messages, running, models, projects, defaul
     setAtBottom(near);
   };
   const jump = () => scrollToBottom('smooth');
+  const submit = (text: string, attachments?: { name: string; data: string; kind?: 'document'; images?: string[] }[]) => {
+    if (taskRunning) { setQueuedSend({ text, attachments }); return; }
+    onSend(text, attachments);
+  };
+  useEffect(() => {
+    if (!running && queuedSend) { onSend(queuedSend.text, queuedSend.attachments); setQueuedSend(null); }
+  }, [running, queuedSend, onSend]);
 
   if (!teammate) return <main className="chat-pane">
     {!sidebarOpen && <div className="chat-header drag-region standalone"><div className="no-drag header-left">{chrome === 'custom' && <WindowControls />}<button className="icon-button" onClick={onToggleSidebar} aria-label="Show sidebar" title="Show sidebar (Ctrl+B)" aria-expanded={false}><Icon name="panelLeft" size={18} /></button></div></div>}
@@ -118,15 +129,17 @@ export function ChatPane({ teammate, messages, running, models, projects, defaul
       </div>
     </header>
     {voicePanel || <><div className="chat-context-bar">
-      <div className="project-picker"><button className="project-picker-button" onClick={() => setProjectMenu(!projectMenu)} aria-expanded={projectMenu} title="Choose this teammate's project"><Icon name="folder" size={15} /><span>{assignedProject?.name || 'Choose project'}</span><Icon name="chevron" size={13} /></button>{projectMenu && <div className="project-picker-menu"><span>Work in</span><button className={!teammate.projectId ? 'active' : ''} disabled={running} onClick={() => { onProject(null); setProjectMenu(false); }}>No project</button>{projects.filter(project => !project.archived).map(project => <button key={project.id} className={teammate.projectId === project.id ? 'active' : ''} disabled={running} onClick={() => { onProject(project.id); setProjectMenu(false); }}><strong>{project.name}</strong><small>{project.path || project.summary || 'Project context'}</small></button>)}<button className="project-picker-manage" onClick={() => { setProjectMenu(false); onOpenProjects(); }}>Manage projects <Icon name="arrowRight" size={14} /></button></div>}</div>
+      <div className="project-picker"><button className={`project-picker-button ${assignedProject ? '' : 'workspace-missing'}`} onClick={() => setProjectMenu(!projectMenu)} aria-expanded={projectMenu} title={assignedProject ? 'Change this chat workspace folder' : 'Choose a workspace folder for this chat'}><Icon name="folder" size={15} /><span>{assignedProject?.name || 'Choose folder'}</span><Icon name="chevron" size={13} /></button>{projectMenu && <div className="project-picker-menu"><span>Work in</span><button onClick={() => { setProjectMenu(false); onChooseFolder(); }}>Choose a folder…</button>{teammate.projectId && <button disabled={running} onClick={() => { onProject(null); setProjectMenu(false); }}>No project</button>}{projects.filter(project => !project.archived).map(project => <button key={project.id} className={teammate.projectId === project.id ? 'active' : ''} disabled={running} onClick={() => { onProject(project.id); setProjectMenu(false); }}><strong>{project.name}</strong><small>{project.path || project.summary || 'Project context'}</small></button>)}<button className="project-picker-manage" onClick={() => { setProjectMenu(false); onOpenProjects(); }}>Manage projects <Icon name="arrowRight" size={14} /></button></div>}</div>
       <div className="context-actions">
         {tokens > 0 && <span className="usage-chip" title="Tokens used in this conversation">{formatTokens(tokens)} tokens{usage && usage.estimated_cost > 0 ? ` · $${usage.estimated_cost.toFixed(4)}` : ''}</span>}
         <button className={`jobs-header-chip ${jobTone}`} onClick={() => onEditJob()} aria-label="Scheduled jobs" title={jobChipTitle}><Icon name="clock" size={14} />{jobTone && <i className="jobs-live-dot" aria-hidden="true" />}<span>{jobs.length ? jobChip : 'Schedule'}</span></button>
         {subagentList.length > 0 && <button className={`context-review-button subagent-toggle ${subagentOpen ? 'active' : ''}`} onClick={onToggleSubagent} aria-label="Sub-agent activity" aria-pressed={subagentOpen} title="Watch sub-agents work"><Icon name="cube" size={15} />{subagentWorking > 0 && <i className="subagent-live-dot" />}<span>{subagentLabel}</span></button>}
         {tasks.length > 0 && <div className="menu-wrap"><button className={`jobs-header-chip ${runningTasks.length ? 'running' : ''}`} onClick={() => setTasksMenu(!tasksMenu)} aria-expanded={tasksMenu} aria-label="Background tasks" title="Background tasks that keep running after a turn ends"><Icon name="pulse" size={14} />{runningTasks.length > 0 && <i className="jobs-live-dot" aria-hidden="true" />}<span>{taskLabel}</span></button>{tasksMenu && <div className="header-menu task-menu" role="menu"><span className="task-menu-title">Background tasks</span>{[...tasks].reverse().slice(0, 8).map(task => <div className="task-menu-row" key={task.taskId}><strong title={task.label}>{task.label}</strong><small>{task.kind} · {task.status}{task.exit != null ? ` · exit ${task.exit}` : ''}{task.capped ? ' · waiting for you' : ''} · shares workspace</small>{activeTaskStatuses.has(task.status) && <button type="button" onClick={() => onTaskStop(task.taskId)} title="Stop this task">Stop</button>}</div>)}</div>}</div>}
         <button className={`context-review-button review-toggle ${reviewOpen ? 'active' : ''}`} onClick={onToggleReview} aria-label="Review changes, artifacts and runs" aria-pressed={reviewOpen} title="Work review"><Icon name="panel" size={15} /><span>Work review</span></button>
+        <div className="menu-wrap"><button className={`jobs-header-chip permission-chip ${permissionMode === 'full' ? 'danger' : ''}`} onClick={() => setPermissionMenu(!permissionMenu)} aria-expanded={permissionMenu} aria-label="Permission mode" title="How much Ankita may do without asking"><Icon name="shield" size={14} /><span>{PERMISSION_LABELS[permissionMode]}</span></button>{permissionMenu && <div className="header-menu permission-menu" role="menu">{PERMISSION_MODES.map(value => <button key={value} type="button" className={permissionMode === value ? 'active' : ''} onClick={() => { setPermissionMenu(false); onPermission(value); }}><strong>{PERMISSION_LABELS[value]}</strong><small>{PERMISSION_SUMMARIES[value]}</small></button>)}</div>}</div>
       </div>
     </div>
+    {!teammate.projectId && <div className="workspace-banner" role="status"><Icon name="folder" size={15} /><span>No folder selected. Choose a workspace to enable files, commands and delegation.</span><button type="button" onClick={onChooseFolder}>Choose folder</button></div>}
     <div className="chat-scroll" ref={scroll} onScroll={onScroll} aria-label={`${teammate.name} conversation`}><div className="transcript">
        {!messages.length && !running && !pendingJobs.length ? <div className="welcome"><TeammateAvatar id={teammate.id} color={teammate.color} className="welcome-face" /><h1>What are we working on?</h1><p>Talk it through with {teammate.name}, or drop a file on their mascot.</p><div className="welcome-prompts">{STARTERS.map(starter => <button key={starter.label} onClick={() => window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { text: starter.text, append: true } }))}><Icon name={starter.icon} size={16} /><span>{starter.label}</span></button>)}</div></div> : <Transcript messages={messages} teammate={teammate} threadId={teammate.id} running={running} lastAssistantId={lastAssistant} onOpenBrowserPlugins={onOpenBrowserPlugins} jobs={jobs} onEditJob={onEditJob} subagents={subagents} onReview={onToggleReview} onOpenSubagent={onOpenSubagent} subagentOpen={subagentOpen} tasks={tasks} />}
       {showThinking && <div className="thinking-row"><TeammateAvatar id={teammate.id} color={teammate.color} className="message-avatar" /><span className="thinking-dots"><i /><i /><i /></span><span>{teammate.name} is thinking</span></div>}
@@ -135,7 +148,8 @@ export function ChatPane({ teammate, messages, running, models, projects, defaul
       <div />
     </div></div>
     {!atBottom && <button className="jump-to-bottom" onClick={jump} aria-label="Jump to latest"><Icon name="chevron" size={17} /><span>Latest</span></button>}
-    <Composer threadId={teammate.id} name={teammate.name} messages={messages} running={running} sendDisabled={needsReplyCheck} models={models} model={teammate.model || defaultModel} provider={provider} projects={projects} projectId={teammate.projectId} commandsRevision={commandsRevision} onProject={onProject} onCommand={onCommand} onModel={onModel} onSend={onSend} onStop={onStop} />
+    <Composer threadId={teammate.id} name={teammate.name} messages={messages} running={running && !taskRunning} sendDisabled={needsReplyCheck} models={models} model={teammate.model || defaultModel} provider={provider} projects={projects} projectId={teammate.projectId} commandsRevision={commandsRevision} onProject={onProject} onCommand={onCommand} onModel={onModel} onSend={submit} onStop={onStop} />
+    {queuedSend && <div className="composer-queued" role="status">Queued. Ankita will take your message after this background update.</div>}
     </>}
     {helperOpen && <div className="modal-backdrop no-drag" onClick={event => { if (event.target === event.currentTarget) setHelperOpen(false); }}>
       <div className="helper-dialog" role="dialog" aria-modal="true" aria-labelledby="browser-helper-title">

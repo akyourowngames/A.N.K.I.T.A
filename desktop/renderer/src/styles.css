@@ -890,7 +890,49 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .subagent-body section { margin-top: 8px; }
 .subagent-body pre { margin: 0; padding: 11px 12px; max-height: 300px; overflow: auto; border: 1px solid var(--edge); border-radius: 8px; background: var(--subagent-well); color: #c8ccc8; white-space: pre-wrap; overflow-wrap: anywhere; font: 11.5px/1.62 "Cascadia Code", Consolas, monospace; }
 .subagent-tools { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.subagent-tool-row { display: flex; align-items: center; min-width: 0; min-height: 32px; gap: 8px; padding: 6px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--subagent-row); color: var(--text-soft); font-size: 11px; }
+.subagent-tool-row { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; min-height: 32px; gap: 8px; padding: 6px 10px; border: 1px solid var(--edge); border-radius: 8px; background: var(--subagent-row); color: var(--text-soft); font-size: 11px; }
+.subagent-tool-error { flex: 1 0 100%; min-width: 0; color: var(--subagent-fail); font-size: 10px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace-banner { display: flex; align-items: center; gap: 8px; margin: 8px 14px 0; padding: 8px 10px; border: 1px solid rgba(207,145,86,.35); border-radius: 8px; background: rgba(207,145,86,.08); color: #d8c3a5; font-size: 11px; }
+.workspace-banner span { flex: 1; min-width: 0; }
+.workspace-banner button { border: 1px solid var(--edge-strong); border-radius: 6px; background: transparent; color: inherit; padding: 3px 8px; font-size: 10.5px; }
+.workspace-banner button:hover { color: #fff; background: rgba(255,255,255,.06); }
+.project-picker-button.workspace-missing { color: #d8a66a; border-color: rgba(207,145,86,.45); }
+.permission-chip.danger { color: #e0a0a0; border-color: rgba(194,86,63,.5); }
+.permission-menu { width: 320px; padding: 6px; }
+.permission-menu button { display: block; width: 100%; text-align: left; padding: 8px; border-radius: 6px; }
+.permission-menu button.active { background: rgba(255,255,255,.06); }
+.permission-menu strong { display: block; font-size: 11px; color: #e2e6df; }
+.permission-menu small { display: block; margin-top: 2px; font-size: 10px; color: #828d85; white-space: normal; }
+.permission-options { display: grid; gap: 8px; }
+.permission-option { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 10px 12px; border: 1px solid var(--edge-strong); border-radius: 8px; background: transparent; color: #a9afae; }
+.permission-option.active { border-color: rgba(133,189,156,.6); background: rgba(133,189,156,.06); color: #e6e6e0; }
+.permission-option.danger.active { border-color: rgba(194,86,63,.6); background: rgba(194,86,63,.08); }
+.permission-option strong { font-size: 12px; }
+.permission-option span { font-size: 10.5px; color: #828d85; }
+.permission-confirm { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; font-size: 11px; color: #d8c3a5; }
+.settings-error { color: #e0a0a0; font-size: 11px; }
+.task-completion-card { margin: 6px 0; padding: 12px 14px; max-width: 720px; border: 1px solid var(--edge-strong); border-radius: 10px; background: rgba(255,255,255,.025); }
+.task-completion-card.failed { border-color: rgba(194,86,63,.45); }
+.task-completion-head { display: flex; align-items: center; gap: 10px; }
+.task-completion-glyph { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: rgba(133,189,156,.12); color: #a9d3b8; flex: 0 0 auto; }
+.task-completion-glyph.failed { background: rgba(194,86,63,.12); color: #e0a0a0; }
+.task-completion-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.task-completion-copy strong { font-size: 12.5px; color: #e6e6e0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-completion-copy span { font-size: 10.5px; color: #828d85; }
+.task-completion-state { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #a9d3b8; border: 1px solid rgba(133,189,156,.35); border-radius: 999px; padding: 2px 8px; }
+.task-completion-state.failed { color: #e0a0a0; border-color: rgba(194,86,63,.45); }
+.task-completion-prompt { margin: 8px 0 0; font: 10.5px/1.5 Consolas, monospace; color: #a9afae; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-completion-error { margin: 6px 0 0; font-size: 11px; color: #e0a0a0; white-space: pre-wrap; }
+.task-completion-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; font-size: 10px; color: #828d85; }
+.task-completion-meta span { display: inline-flex; align-items: center; gap: 4px; }
+.task-completion-output { margin-top: 8px; }
+.task-completion-toggle { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: #a9afae; font-size: 10.5px; padding: 2px 0; }
+.task-completion-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.task-completion-output.open .task-completion-toggle svg { transform: rotate(180deg); }
+.task-completion-output pre { margin: 6px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 6px; background: rgba(0,0,0,.25); font: 10.5px/1.5 Consolas, monospace; color: #a9afae; white-space: pre-wrap; }
+.task-completion-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+.task-completion-actions button { border: 1px solid var(--edge-strong); border-radius: 6px; background: transparent; color: #a9afae; font-size: 10.5px; padding: 3px 8px; }
+.composer-queued { margin: 0 16px 6px; padding: 6px 10px; border: 1px solid rgba(207,145,86,.35); border-radius: 6px; background: rgba(207,145,86,.08); color: #d8c3a5; font-size: 10.5px; }
 .subagent-tool-row svg { flex: 0 0 auto; color: #9cb9de; }
 .subagent-tool-row.ok svg { color: var(--subagent-ok); }
 .subagent-tool-row.error svg, .subagent-tool-row.stopped svg { color: var(--subagent-fail); }

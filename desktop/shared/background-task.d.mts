@@ -5,6 +5,7 @@ export const TASK_TAIL_CHARS: number;
 export const TASK_CONTINUATION_MAX: number;
 export const TASK_DELIVERY_KEEP: number;
 export const TASK_RETENTION: number;
+export const TASK_RESUME_DELAY_MS: number;
 export const TASK_APPROVAL_TIMEOUT_MS: number;
 export const TASK_CONTINUATION_POLICY: string;
 export function isFinalTaskStatus(status: string): boolean;

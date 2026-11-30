@@ -103,7 +103,17 @@
 .desktop-workbench .welcome-prompts button:hover { background: var(--surface); color: var(--text); border-color: var(--edge-strong); }
 .desktop-workbench .blank-workspace { padding: 30px; }
 .desktop-workbench .blank-workspace .button-primary { display: inline-flex; align-items: center; gap: 7px; margin-top: 16px; }
-.desktop-workbench .user-bubble { border: 0; border-radius: 18px 18px 5px 18px; background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.6; }
+.desktop-workbench .user-bubble {
+  max-width: min(78%, 640px);
+  padding: 13px 17px;
+  border: 1px solid color-mix(in srgb, var(--gold) 18%, var(--edge));
+  border-radius: 18px 18px 5px 18px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--gold) 12%, var(--surface)), color-mix(in srgb, var(--gold) 5%, var(--surface)));
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.62;
+  box-shadow: 0 2px 12px rgba(0,0,0,.12);
+}
 /* A compaction recap sits where old turns used to be: quiet, labelled, and
    visually distinct from a real user bubble so nobody misreads it as typed. */
 .desktop-workbench .compacted-message { margin: 4px 0; }

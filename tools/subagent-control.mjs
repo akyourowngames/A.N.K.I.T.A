@@ -3,7 +3,7 @@ import {
 } from '../src/core/subagents/registry.mjs';
 
 export const name = SUBAGENT_CONTROL_TOOL;
-export const description = 'List, send messages to, wait for or cancel your background children. Children can only send to subagent_id="parent". Messages arrive at the next model decision.';
+export const description = 'List, send messages to, wait for or cancel your background children. Children can only send to subagent_id="parent". Messages arrive at the next model decision. Background children report back on their own; do not poll with wait — end your turn and you will be notified. Use wait only when the next step needs the result now.';
 export const parameters = {
   type: 'object',
   properties: {

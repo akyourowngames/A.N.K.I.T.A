@@ -13,6 +13,7 @@ export const TASK_TAIL_CHARS = 2000;
 export const TASK_CONTINUATION_MAX = 3; // Consecutive auto-turns per thread before waiting visibly.
 export const TASK_DELIVERY_KEEP = 20; // Delivered task ids retained for durable dedupe.
 export const TASK_RETENTION = 100; // In-memory/persisted task records retained.
+export const TASK_RESUME_DELAY_MS = 1200; // Let the completion card render before the automatic turn starts.
 // Milliseconds: a detached child's approval cannot wait forever after the turn ends.
 export const TASK_APPROVAL_TIMEOUT_MS = 60 * 60 * 1000;
 export const TASK_CONTINUATION_POLICY =

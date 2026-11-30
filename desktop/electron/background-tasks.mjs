@@ -22,13 +22,15 @@ export class BackgroundTasks {
   load() {
     if (!this.file) return;
     try {
-      const list = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      if (!Array.isArray(list)) return;
+      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      // v2 stores {version,tasks}; v1 was a bare array.
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.tasks) ? raw.tasks : [];
       for (const record of list.slice(-this.keep)) {
         if (!record?.taskId) continue;
-        this.tasks.set(record.taskId, record.status === 'running'
-          ? { ...record, status: 'interrupted', endedAt: record.endedAt || this.now() }
-          : record);
+        const task = { prompt: '', workspacePath: null, error: null, ...record };
+        this.tasks.set(record.taskId, task.status === 'running'
+          ? { ...task, status: 'interrupted', endedAt: task.endedAt || this.now() }
+          : task);
       }
     } catch {
       // A missing or unreadable file is an empty registry, never a startup failure.
@@ -39,7 +41,7 @@ export class BackgroundTasks {
     if (!this.file) return;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify([...this.tasks.values()].slice(-this.keep)));
+      fs.writeFileSync(this.file, JSON.stringify({ version: 2, tasks: [...this.tasks.values()].slice(-this.keep) }));
     } catch {
       // Diagnostics only; live records remain authoritative for this run.
     }
@@ -65,7 +67,7 @@ export class BackgroundTasks {
     if (existing) return existing;
     const task = {
       kind: 'subagent', threadId: null, parentCallId: null, label: taskId,
-      jobId: null, transcript: null, tail: '', exit: null,
+      jobId: null, transcript: null, tail: '', exit: null, prompt: '', workspacePath: null, error: null,
       ...input, taskId, status: input?.status || 'running', startedAt: input?.startedAt || this.now(), endedAt: null,
     };
     this.tasks.set(taskId, task);

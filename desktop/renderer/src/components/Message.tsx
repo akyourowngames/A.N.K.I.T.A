@@ -11,7 +11,8 @@ import { SubagentCard } from './SubagentCard';
 import { ThinkingPanel } from './ThinkingPanel';
 import { CopyButton } from './CopyButton';
 import { Icon } from './Icons';
-import { TASK_COMPLETION_LABEL, isTaskNotice } from '../../../shared/background-task.mjs';
+import { isTaskNotice } from '../../../shared/background-task.mjs';
+import { TaskCompletionCard } from './TaskCompletionCard';
 import { JobCard } from './JobCard';
 import { ScheduledTaskCard } from './ScheduledTaskCard';
 import { TeammateAvatar } from './TeammateAvatar';
@@ -99,15 +100,15 @@ export function Message({ message, teammate, threadId, streaming, onOpenBrowserP
   if (message.role === 'user') {
     // Automatic completion notices are stored as user-role messages for the
     // model, but they are evidence, not something the user typed.
-    if (isTaskNotice(message.content)) return <div className="message task-message">
-      <div className="task-message-card" role="status">
-        <span className="task-message-label"><Icon name="pulse" size={13} />Background task finished</span>
-        <div className="task-message-body">{message.content.slice(TASK_COMPLETION_LABEL.length).trim()}</div>
-      </div>
-    </div>;
+    if (message.automatic === true || isTaskNotice(message.content)) {
+      const task = message.taskId ? tasks.find(item => item.taskId === message.taskId) : undefined;
+      return <TaskCompletionCard task={task} legacy={!task} />;
+    }
     return <div className="message user-message">
-      {message.attachments?.length ? <div className="user-attachments">{message.attachments.map((file, index) => <span className="user-attachment" key={`${file.name}-${index}`}><Icon name="file" size={13} />{file.name}</span>)}</div> : null}
-      {message.content}
+      <div className="user-bubble">
+        {message.attachments?.length ? <div className="user-attachments">{message.attachments.map((file, index) => <span className="user-attachment" key={`${file.name}-${index}`}><Icon name="file" size={13} />{file.name}</span>)}</div> : null}
+        {message.content}
+      </div>
     </div>;
   }
   return <AssistantMessage message={message} teammate={teammate} threadId={threadId} streaming={streaming} />;

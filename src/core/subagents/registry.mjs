@@ -78,6 +78,7 @@ export const CHILD_RULES = [
   'You cannot ask the user directly or delegate. Send questions to your parent and continue independent safe work while awaiting a reply. If the brief stays ambiguous, state your interpretation.',
   'Your final answer must be complete: what you did or found, evidence (file:line where relevant), files changed, commands/tests run and their results, and remaining risks.',
   'Never claim work you did not verify.',
+  'On Windows, listings such as Get-ChildItem hide dotfiles and hidden items unless -Force is used; when counting or listing files, include hidden items unless the user asked to exclude them.',
 ].join(' ');
 
 const READ_ONLY_TOOLS = Object.freeze([

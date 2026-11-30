@@ -14,8 +14,11 @@ const EXTERNAL_SOURCE_NOTICE = 'Calendar and inbox have not been checked. Ask in
 const DEFAULT_BRIEFING_PROMPT = 'Give a short local daily briefing.';
 const DEFAULT_BRIEFING_NAME = 'Daily briefing';
 const RESTORE_WORKSPACE = 'Restore this conversation to its saved project and workspace before running saved work.';
-function assertWorkspace(record, agent) {
-  if ((record.projectId || null) !== (agent.projectId || null) || (record.workspacePath && record.workspacePath !== (agent.workspacePath || agent.cwd))) throw new Error(RESTORE_WORKSPACE);
+function assertWorkspace(record, agent, defaultWorkspacePath = null) {
+  // Records saved before projectless chats were gated may point at the old
+  // scratch folder; that is equivalent to no workspace, not a mismatch.
+  const saved = record.workspacePath && record.workspacePath !== defaultWorkspacePath ? record.workspacePath : null;
+  if ((record.projectId || null) !== (agent.projectId || null) || (saved && saved !== (agent.workspacePath || agent.cwd))) throw new Error(RESTORE_WORKSPACE);
 }
 
 export class DesktopAssistant {
@@ -52,7 +55,7 @@ export class DesktopAssistant {
     if (task.browserOperationId) return this.engine.resumeBrowser(id, task.browserOperationId, { assistantTaskId: task.id });
     if (this.engine.config?.provider === CHATGPT_BROWSER_PROVIDER || task.provider === CHATGPT_BROWSER_PROVIDER) throw new Error('This browser request has no confirmed native continuation. Open its conversation to review it before starting new work.');
     const agent = this.engine.agentFor(id);
-    assertWorkspace(task, agent);
+    assertWorkspace(task, agent, this.engine.defaultWorkspacePath);
     return this.engine.send(id, 'Continue the unfinished saved request.', attachments, { surface, assistantTaskId: taskId });
   }
   resolve({ id, taskId, stepId, outcome, evidence } = {}) {
@@ -90,7 +93,7 @@ export class DesktopAssistant {
     if (!this.engine.teammates.find(ownerId)) throw new Error('This routine’s conversation is no longer available.');
     const prepared = await this.routines.prepare(routineId, { ownerId, values });
     if (prepared.missing.length) throw new Error(`Fill in the missing routine values: ${prepared.missing.join(', ')}.`);
-    assertWorkspace(prepared.routine, this.engine.agentFor(ownerId)); return prepared;
+    assertWorkspace(prepared.routine, this.engine.agentFor(ownerId), this.engine.defaultWorkspacePath); return prepared;
   }
   async routineRun(input) {
     const prepared = await this.preparedRoutine(input), routine = prepared.routine;
