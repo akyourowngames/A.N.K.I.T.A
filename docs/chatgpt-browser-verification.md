@@ -110,6 +110,63 @@ Chrome, worker launch in that account, the packaged Electron app, and non-Window
 installers. Native image widgets that ChatGPT does not include in reply Markdown
 remain outside the text reader; the product shows no invented picture for them.
 
+### Worker tool ownership — 2026-11-29
+
+With the worker tab opening, ChatGPT reached ANKITA but the worker's tool calls
+failed with `Request owner is unavailable`. The tunnel was alive; the MCP
+gateway had no request owner. The request-origins adapter deliberately withheld
+a blank opening's first-turn request IDs until the host adopted the real chat.
+A worker still in that opening therefore had no request ID to match even after it
+started calling ANKITA tools.
+
+Fixes:
+
+- An owned opening now exposes its own first-turn request IDs and app sightings
+  once the real `/c/<id>` is on screen and the delivery reader says its Send is
+  active. Blank-home history is still withheld.
+- Adopting the real conversation keeps the observed owner records instead of
+  clearing them, so a worker tool call in flight across adoption still resolves.
+- The worker tab is created with `chrome.tabs.create` in the current Chrome
+  window, matching CoS, and worker-target polling uses the 250 ms active cadence.
+- Worker failures show their actual host error in the panel and parent receipt.
+- A fresh worker tab now has 20 seconds for its editor/Send control to become
+  ready. Known companion rejection reasons map to specific messages (page busy,
+  draft unavailable, Send not enabled, upload unconfirmed, dispatch uncertain)
+  instead of one generic failure text.
+
+Verification: `chatgpt-request-origins.test.mjs` **10/10** including opening
+request exposure; `chatgpt-tool-ownership.test.mjs` **8/8** including owner
+preservation across adoption; companion/send/ownership suites **76/76**;
+provider UI **1/1**; live merged extension **1/1**; `tsc --noEmit` passed.
+No packaged app was rebuilt; the user tests through `npm run desktop:dev`.
+
+### Worker tabs and local-first Stop — 2026-11-29
+
+The worker panel failed after 15 seconds with no child chat. The cause was in
+`ensureTarget`: an opening target reused the active parent conversation tab,
+then returned without opening anything. CoS instead creates a new ChatGPT tab
+with `chrome.tabs.create` in the current window. ANKITA now does the same:
+a worker opening gets its own tab, the parent tab is never navigated, and the
+worker-target poll runs at the 250 ms active cadence. A worker that still fails
+now shows its actual error in the panel and the parent receipt instead of only
+“could not finish.”
+
+The same pass changed Stop to local-first behavior. A Stop can be dispatched to
+ChatGPT but its terminal confirmation may never arrive. Previously that blocked
+switching chats and sending. Now local Stop settles the owned turn immediately,
+the provider does not show pending work for an unconfirmed remote Stop, and the
+next Send obtains a fresh epoch. If ChatGPT is still generating, its composer
+refuses the message, so two generations cannot be started. The old remote Stop
+remains best-effort; the UI says to press Stop in ChatGPT if it still shows.
+
+Verification: `chatgpt-companion.test.mjs` **37/37** including “worker opening
+gets its own tab” and local Stop replacement; `chatgpt-stop-recovery.test.mjs`
+**12/12** including “new Send gets fresh custody without waiting for remote
+Stop”; `chatgpt-browser.test.mjs` **35/35** including worker failure reasons;
+`chatgpt-connection-ui.test.mjs` **1/1** including an unconfirmed Stop not
+freezing the provider. The packaged app was not rebuilt; the user tests through
+`npm run desktop:dev`.
+
 ### Existing-chat-only picker and all-chat list — 2026-11-28
 
 The user's screenshots showed ANKITA claiming Research desk had

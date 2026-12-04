@@ -23,6 +23,10 @@ import { maintainTurn } from '../../src/memory/project-maintenance.mjs';
 import { MemoryConsolidator } from '../../src/memory/consolidate.mjs';
 import { WORKSPACE_EFFECT_TOOLS, GENERATED_ARTIFACT_TOOLS } from '../../src/core/tool-effects.mjs';
 import { saveSession, recordTurn } from '../../src/core/sessions.mjs';
+import { BackgroundTasks } from './background-tasks.mjs';
+import { TASK_APPROVAL_TIMEOUT_MS, TASK_COMPLETION_LABEL, TASK_CONTINUATION_MAX, TASK_DELIVERY_KEEP, TASK_RESUME_DELAY_MS, TASK_TURN_SOURCE, taskNotice } from '../shared/background-task.mjs';
+import { effectivePermission, normalizePermission } from '../shared/permissions.mjs';
+import { killTree } from '../../tools/shared/_job-tree.mjs';
 import { sanitizeMessages, estimateImageBytes } from '../../src/core/history.mjs';
 import { loadSkills, loadSkillCatalog } from '../../src/core/skills.mjs';
 import { startupProfile } from '../../src/core/startup-profile.mjs';
@@ -227,6 +231,11 @@ export function threadMessages(messages = []) {
     if (entry.role === 'user' || entry.role === 'assistant') {
       const content = messageText(entry.content);
       const attachments = attachmentNames(entry.content);
+      // Automatic task notices are model-facing evidence, never user speech.
+      if (entry.role === 'user' && (entry.automatic === true || content.startsWith(TASK_COMPLETION_LABEL))) {
+        out.push({ id: `message-${i}`, role: 'user', content: '', automatic: true, taskId: entry.taskId || null });
+        continue;
+      }
       // A compaction recap is model-facing bookkeeping, not something the user
       // typed: surface it as a labelled note instead of a fake user bubble.
       const compacted = entry.role === 'user' && content.startsWith(COMPACTION_SUMMARY_PREFIX);
@@ -355,8 +364,14 @@ export class DesktopEngine {
     this.pendingFileEdits = new Map();
     this.turns = new Map();
     this.turnIds = new Map();
+    // Detached work outlives turns; its completion notices stay here until the
+    // owning thread is free, exactly like scheduled-routine deliveries.
+    this.backgroundTasks = new BackgroundTasks({ file: path.join(this.sessionsDir, 'background-tasks.json'), emit: event => this.emit(event) });
+    this.taskDeliveries = new Map();
+    this.taskContinuations = new Map();
+    this.taskResumeDelayMs = TASK_RESUME_DELAY_MS;
     this.approvals = new ApprovalRegistry(event => this.emit({ type: 'approval-request', ...event }),
-      requestId => this.emit({ type: 'approval-resolved', requestId }));
+      (requestId, threadId) => this.emit({ type: 'approval-resolved', requestId, ...(threadId ? { threadId } : {}) }));
     this.secureStore = new SecureStore({ file: credentialFile, safeStorage });
     this.secretHistory = new SecretHistory(this.secureStore);
     // Grant metadata is not secret, so it lives in its own file; the token goes
@@ -494,15 +509,15 @@ export class DesktopEngine {
     if (this.chatgptBrowser && this.chatgptBrowser !== browser) await this.chatgptBrowser.close();
     this.chatgptBrowser = browser ?? null;
   }
-  /** A chosen project wins; otherwise commands and files use the projectless folder. */
-  workspaceFor(project) {
-    return projectWorkspace(project) || this.ensureDefaultWorkspace();
+  /** A chosen project wins; a scratch folder is only for explicit non-interactive surfaces. */
+  workspaceFor(project, { fallback = false } = {}) {
+    return projectWorkspace(project) || (fallback ? this.ensureDefaultWorkspace() : null);
   }
   browserContext(id) {
     const teammate = this.teammates.find(id);
     if (!teammate) throw new Error('Teammate not found');
     const project = teammate.projectId ? new ProjectStore(this.projectsFile).load().find(teammate.projectId) : null;
-    return { threadId: id, workspacePath: this.workspaceFor(project), projectId: project?.id ?? null, projectName: project?.name ?? null };
+    return { threadId: id, workspacePath: this.workspaceFor(project, { fallback: true }), projectId: project?.id ?? null, projectName: project?.name ?? null };
   }
   async startChatgptConnection(input) {
     if (this.turns.size) throw new Error('Wait for active replies to finish before changing the browser connection');
@@ -623,6 +638,7 @@ export class DesktopEngine {
   }
 
   async saveDesktopSettings(patch) {
+    if (patch?.permissionMode === 'full' && !Number.isFinite(patch.permissionModeConfirmedAt) && !Number.isFinite(this.desktopSettings.data.permissionModeConfirmedAt)) throw new Error('Confirm full access before enabling it');
     const next = this.desktopSettings.preview(patch);
     const voiceSetupChanged = VOICE_SETTINGS_KEYS.some(key => Object.hasOwn(patch, key));
     if (Object.hasOwn(patch, 'provider') && patch.provider !== this.provider?.name && !Object.hasOwn(patch, 'model')) next.model = '';
@@ -701,6 +717,17 @@ export class DesktopEngine {
     // Behaviour toggles reach the live session through getConfig() on its next
     // read; no reconnect and no "end voice first" requirement.
     for (const key of VOICE_BEHAVIOR_KEYS) if (Object.hasOwn(patch, key)) this.config[key] = nextConfig[key];
+    if (Object.hasOwn(patch, 'permissionMode') || Object.hasOwn(patch, 'permissionModeConfirmedAt')) {
+      this.config.permissionMode = nextConfig.permissionMode;
+      for (const [id, agent] of this.agents) {
+        const mode = effectivePermission(this.teammates.find(id)?.permissionMode, this.desktopSettings.data.permissionMode);
+        agent.config.permissionMode = mode;
+        if (agent.toolContext) agent.toolContext.permissionMode = mode;
+        agent.autoApprove = false;
+        this.browserAutomaticThreads?.delete(id);
+        agent.refreshPrompt?.();
+      }
+    }
     const payload = this.settingsPayload();
     this.secretHistory.enabled = this.desktopSettings.data.secretScrubbing !== false;
     this.emit({ type: 'settings-updated', ...payload });
@@ -764,7 +791,7 @@ export class DesktopEngine {
   listTeammates() { return this.teammates.load().list(); }
   async workspaceSnapshot(id) {
     const agent = this.agents.get(id);
-    const cwd = agent?.cwd || this.workspaceFor(new ProjectStore(this.projectsFile).load().find(this.teammates.find(id)?.projectId));
+    const cwd = agent?.cwd || this.workspaceFor(new ProjectStore(this.projectsFile).load().find(this.teammates.find(id)?.projectId), { fallback: true });
     const changes = await changedFiles(cwd);
     const seen = new Set(changes.files.map(item => item.path));
     for (const file of this.reviewChanges.get(id)?.keys() || []) {
@@ -777,7 +804,7 @@ export class DesktopEngine {
     const agent = this.agents.get(id);
     const teammate = this.teammates.find(id);
     if (!teammate) throw new Error('Teammate not found');
-    const cwd = agent?.cwd || this.workspaceFor(new ProjectStore(this.projectsFile).load().find(teammate.projectId));
+    const cwd = agent?.cwd || this.workspaceFor(new ProjectStore(this.projectsFile).load().find(teammate.projectId), { fallback: true });
     const requestedPath = String(requested || '');
     if (!requestedPath) throw new Error('Image path is required');
     const root = await fs.promises.realpath(cwd);
@@ -894,7 +921,7 @@ export class DesktopEngine {
     const project = new ProjectStore(this.projectsFile).load().find(id);
     for (const [threadId, agent] of this.agents) {
       if (this.teammates.find(threadId)?.projectId !== id) continue;
-      agent.setProject(projectContext(project), project?.id || null, this.workspaceFor(project));
+      this.applyAgentWorkspace(agent, project);
     }
   }
   ensureDefaultWorkspace() {
@@ -907,9 +934,33 @@ export class DesktopEngine {
     const project = projectId ? new ProjectStore(this.projectsFile).load().find(projectId) : null;
     if (projectId && (!project || project.archived)) throw new Error('Choose an available project');
     const teammate = this.teammates.update(threadId, { projectId: project?.id || null });
-    this.agents.get(threadId)?.setProject(projectContext(project), project?.id || null, this.workspaceFor(project));
+    this.applyAgentWorkspace(this.agents.get(threadId), project);
     this.emit({ type: 'teammates-changed' });
     return teammate;
+  }
+  /** Keep an existing agent's cwd, prompt and tool catalogue aligned with its project. */
+  applyAgentWorkspace(agent, project) {
+    if (!agent) return null;
+    const workspacePath = this.workspaceFor(project);
+    agent.config.workspaceMissing = !workspacePath;
+    if (agent.toolContext) agent.toolContext.workspaceMissing = !workspacePath;
+    agent.setProject(projectContext(project), project?.id || null, workspacePath);
+    return workspacePath;
+  }
+  /** Choose an existing folder for a chat, creating or reusing its project. */
+  createProjectFromFolder(threadId, folderPath) {
+    if (!this.teammates.find(threadId)) throw new Error('Teammate not found');
+    let resolved;
+    try { resolved = fs.realpathSync(String(folderPath || '')); } catch { throw new Error('Choose an existing folder'); }
+    if (!fs.statSync(resolved).isDirectory()) throw new Error('Choose a folder, not a file');
+    const store = new ProjectStore(this.projectsFile).load();
+    let project = store.projects.find(item => item.path && path.resolve(item.path) === resolved);
+    if (!project) {
+      project = store.add({ name: path.basename(resolved) || resolved, path: resolved, summary: `Workspace folder: ${resolved}` });
+      this.emit({ type: 'projects-changed' });
+    }
+    this.assignProject(threadId, project.id);
+    return projectSummary(project);
   }
   createTeammate(input) {
     if (input?.projectId && !new ProjectStore(this.projectsFile).load().find(input.projectId)) throw new Error('Project not found');
@@ -918,6 +969,12 @@ export class DesktopEngine {
   updateTeammate(id, patch) {
     if (this.turns.has(id) && Object.hasOwn(patch, 'projectId')) throw new Error('Wait for this reply to finish before switching projects');
     if (this.channels?.surface?.busy?.(id) && CHANNEL_SCOPE_SETTINGS.some(key => Object.hasOwn(patch, key))) throw new Error('Wait for this teammate’s channel replies before changing its project or model');
+    if (Object.hasOwn(patch, 'permissionMode')) {
+      const mode = patch.permissionMode == null ? null : normalizePermission(patch.permissionMode);
+      if (patch.permissionMode != null && !mode) throw new Error('Choose a valid permission mode');
+      if (mode === 'full' && !Number.isFinite(patch.permissionModeConfirmedAt) && !Number.isFinite(this.desktopSettings.data.permissionModeConfirmedAt)) throw new Error('Confirm full access in Settings before enabling it for a teammate');
+      patch = { ...patch, permissionMode: mode };
+    }
     const project = patch.projectId ? new ProjectStore(this.projectsFile).load().find(patch.projectId) : null;
     if (patch.projectId && !project) throw new Error('Project not found');
     const item = this.teammates.update(id, patch);
@@ -930,7 +987,11 @@ export class DesktopEngine {
       agent.config.model = agent.model;
       agent.contextWindow = modelContextWindow({ ...agent.config, client: this.client, model: agent.model, models: this.models });
       agent.config.contextWindow = agent.contextWindow;
-      if (Object.hasOwn(patch, 'projectId')) agent.setProject(projectContext(project), project?.id || null, this.workspaceFor(project));
+      const mode = effectivePermission(item.permissionMode, this.desktopSettings.data.permissionMode);
+      agent.config.permissionMode = mode;
+      if (agent.toolContext) agent.toolContext.permissionMode = mode;
+      if (Object.hasOwn(patch, 'permissionMode')) { agent.autoApprove = false; this.browserAutomaticThreads?.delete(id); }
+      if (Object.hasOwn(patch, 'projectId')) this.applyAgentWorkspace(agent, project);
       else agent.refreshPrompt?.();
     }
     this.emit({ type: 'teammates-changed' });
@@ -980,7 +1041,7 @@ export class DesktopEngine {
     const owner = this.teammates.find(routine.threadId);
     const id = routine.projectId || (routine.projectDetached ? null : owner?.projectId);
     const selected = id ? new ProjectStore(this.projectsFile).load().find(id) : null;
-    return { project: projectContext(selected), projectId: selected?.id || null, workspacePath: this.workspaceFor(selected) };
+    return { project: projectContext(selected), projectId: selected?.id || null, workspacePath: this.workspaceFor(selected, { fallback: true }) };
   }
   validateJobProject(id) { if (id && !new ProjectStore(this.projectsFile).load().find(id)) throw new Error('Project not found'); }
   exportChat(id, format = 'md') {
@@ -1087,6 +1148,131 @@ export class DesktopEngine {
     this.emitDeliveryState(id);
   }
 
+  // Detached work (background sub-agents and command jobs) is delivered like a
+  // scheduled result: parked while the thread is replying, then released as a
+  // typed automatic notice that starts exactly one continuation turn.
+  taskDeliveryIdsFile(id) { return path.join(this.sessionsDir, `teammate-${id}-task-deliveries.json`); }
+  taskDeliveryIds(id) { try { return JSON.parse(fs.readFileSync(this.taskDeliveryIdsFile(id), 'utf8')); } catch { return []; } }
+  saveTaskDelivery(id, taskId) {
+    const ids = this.taskDeliveryIds(id);
+    if (!ids.includes(taskId)) saveSession(this.taskDeliveryIdsFile(id), [...ids, taskId].slice(-TASK_DELIVERY_KEEP), { transform: this.secretHistory.clean });
+  }
+  taskView(task) { return this.backgroundTasks.view(task); }
+  async deliverTask(task) {
+    const id = task?.threadId;
+    if (!task || !id || task.silent === true || !this.teammates.find(id)) return false;
+    const delivered = this.taskDeliveryIds(id);
+    if (delivered.includes(task.taskId)) { this.taskDeliveries.delete(task.taskId); return true; }
+    // The parent consumed the result inside its own turn: no second wake.
+    if (task.kind === 'subagent' && this.agents.get(id)?._subagents?.wasDelivered?.(task.taskId)) {
+      this.taskDeliveries.delete(task.taskId); this.saveTaskDelivery(id, task.taskId); return true;
+    }
+    if (this.turns.has(id)) {
+      if (!this.taskDeliveries.has(task.taskId)) {
+        this.taskDeliveries.set(task.taskId, task);
+        this.emit({ type: 'task-queued', threadId: id, taskId: task.taskId, kind: task.kind, label: task.label });
+      }
+      return false;
+    }
+    const used = this.taskContinuations.get(id) || 0;
+    if (used >= TASK_CONTINUATION_MAX) {
+      this.emit({ type: 'task-capped', threadId: id, taskId: task.taskId, label: task.label });
+      return false;
+    }
+    this.taskContinuations.set(id, used + 1);
+    if (this.taskResumeDelayMs > 0) {
+      // Let the completion card land before the automatic turn starts; a user
+      // turn arriving in this window wins and the notice waits for it.
+      await new Promise(resolve => setTimeout(resolve, this.taskResumeDelayMs));
+      if (this.turns.has(id)) {
+        this.taskContinuations.set(id, used);
+        this.taskDeliveries.set(task.taskId, task);
+        this.emit({ type: 'task-queued', threadId: id, taskId: task.taskId, kind: task.kind, label: task.label });
+        return false;
+      }
+    }
+    // The runtime also queues the result for an in-turn handoff. This turn is
+    // starting fresh, so consume it here instead of injecting it twice.
+    if (task.kind === 'subagent') this.agents.get(id)?._subagents?.discardResult?.(task.taskId);
+    try {
+      await this.send(id, taskNotice({ ...this.taskView(task), durationMs: (task.endedAt || Date.now()) - task.startedAt }), null, { source: TASK_TURN_SOURCE, taskId: task.taskId, automatic: true });
+      this.saveTaskDelivery(id, task.taskId);
+      this.taskDeliveries.delete(task.taskId);
+      return true;
+    } catch (error) {
+      this.taskContinuations.set(id, used);
+      if (/already replying/i.test(error?.message || '')) { this.taskDeliveries.set(task.taskId, task); return false; }
+      this.emit({ type: 'task-error', threadId: id, taskId: task.taskId, message: error.message });
+      return false;
+    }
+  }
+  async flushTaskDeliveries(id) {
+    for (const task of [...this.taskDeliveries.values()]) if (task.threadId === id) await this.deliverTask(task);
+  }
+  onBackgroundSubagentEvent(threadId, event = {}) {
+    if (event.background !== true || !event.subagentId) return;
+    if (event.type === 'subagent-queued' || event.type === 'subagent-start') {
+      this.backgroundTasks.start({ taskId: event.subagentId, kind: 'subagent', threadId, parentCallId: event.parentCallId || null,
+        label: event.description || event.subagentType || 'Sub-agent', prompt: String(event.prompt || '').slice(0, 2000),
+        workspacePath: this.agents.get(threadId)?.workspacePath || null, status: 'running' });
+      return;
+    }
+    if (event.type !== 'subagent-end') return;
+    // A child can be cancelled before it starts (no start event): register the
+    // record here so the completion path and dedupe still own it.
+    if (!this.backgroundTasks.get(event.subagentId)) {
+      this.backgroundTasks.start({ taskId: event.subagentId, kind: 'subagent', threadId, parentCallId: event.parentCallId || null,
+        label: event.description || event.subagentType || 'Sub-agent', prompt: String(event.prompt || '').slice(0, 2000),
+        workspacePath: this.agents.get(threadId)?.workspacePath || null, status: 'running' });
+    }
+    const task = this.backgroundTasks.finish(event.subagentId, { status: event.status || 'completed',
+      tail: String(event.summary || ''), transcript: event.transcript || null, error: event.error ? String(event.error).slice(0, 2000) : null, endedAt: event.endedAt });
+    this.denyTaskApprovals(event.subagentId);
+    if (task && task.silent !== true) void this.deliverTask(task);
+  }
+  /** A finished or stopped task can no longer answer, so release its prompts. */
+  denyTaskApprovals(subagentId) {
+    for (const [requestId, entry] of this.approvals.pending) if (entry.subagentId === subagentId) this.approvals.respond(requestId, 'no');
+  }
+  onJobEvent(threadId, payload = {}) {
+    if (payload.background !== true) return;
+    const jobId = String(payload.id ?? '');
+    if (!jobId) return;
+    const taskId = `${threadId}:job:${jobId}`;
+    if (payload.event === 'started') {
+      this.backgroundTasks.start({ taskId, kind: 'command', threadId, jobId, parentCallId: payload.call_id || null, label: payload.command || `Command ${jobId}`,
+        prompt: String(payload.command || '').slice(0, 2000), workspacePath: this.agents.get(threadId)?.workspacePath || null, status: 'running' });
+      return;
+    }
+    if (payload.event !== 'finished') return;
+    const task = this.backgroundTasks.finish(taskId, { status: payload.state === 'failed' ? 'failed' : 'completed',
+      exit: Number.isFinite(payload.exit_code) ? payload.exit_code : null, tail: String(payload.tail || ''),
+      error: payload.error ? String(payload.error).slice(0, 2000) : null });
+    if (task && task.silent !== true) void this.deliverTask(task);
+  }
+  /** Quit or teammate deletion: stop every detached owner for one teammate. */
+  async cancelAgentWork(agent) {
+    if (!agent) return;
+    await agent.cancelAllSubagents?.().catch(() => {});
+    for (const job of agent.state?.jobs?.values?.() || []) {
+      if (job.done) continue;
+      job.stopped = true;
+      void killTree(job.child).catch(() => {});
+    }
+  }
+  backgroundTasksList(threadId) { return this.backgroundTasks.list(threadId); }
+  backgroundTaskStop(taskId) {
+    const task = this.backgroundTasks.get(taskId);
+    if (!task) return null;
+    if (task.kind === 'subagent') void this.agents.get(task.threadId)?._subagents?.cancelTask?.(task.taskId);
+    if (task.kind === 'command') {
+      const job = this.agents.get(task.threadId)?.state?.jobs?.get(String(task.jobId));
+      if (job && !job.done) { job.stopped = true; void killTree(job.child).catch(() => {}); }
+    }
+    this.denyTaskApprovals(task.taskId);
+    return this.backgroundTasks.cancel(taskId, { silent: true });
+  }
+
   /** Tell the panel exactly which results are still waiting for this teammate. */
   emitDeliveryState(id) {
     try {
@@ -1148,7 +1334,7 @@ export class DesktopEngine {
     if (!item) throw new Error('Teammate not found');
     if (this.agents.has(id)) return this.agents.get(id);
     const model = item.model && this.models.some(model => model.id === item.model) ? item.model : this.model;
-    const config = { ...this.config, model, desktopBackgroundJobs: true, [COMPUTER_DIRECT_CONFIG]: true, agentName: item.name, systemExtra: item.persona };
+    const config = { ...this.config, model, desktopBackgroundJobs: true, [COMPUTER_DIRECT_CONFIG]: true, agentName: item.name, systemExtra: item.persona, backgroundTasksDetached: true, subagentsBackgroundByDefault: true };
     config.contextWindow = modelContextWindow({ ...config, client: this.client, models: this.models });
     let project = '', projectId = null, selectedProject = null;
     if (item.projectId) {
@@ -1160,6 +1346,8 @@ export class DesktopEngine {
       }
     }
     const workspacePath = this.workspaceFor(selectedProject);
+    config.workspaceMissing = !workspacePath;
+    config.permissionMode = effectivePermission(item.permissionMode, this.desktopSettings.data.permissionMode);
     const agent = new this.AgentClass({
       client: this.client, tool: this.tool, mcp: this.mcp, config, project, projectId, workspacePath,
       // Desktop attribution stays explicit: unassigned teammates have no
@@ -1167,7 +1355,7 @@ export class DesktopEngine {
       autoProject: false,
       onTurnComplete: info => this.projectTurnComplete(id, info),
       browserManager: this.browserManager, browserThreadId: id,
-      toolContext: { ...this.assistant().context(id), scheduler: this.schedule(), scheduleThreadId: id, projectsFile: this.projectsFile,
+      toolContext: { ...this.assistant().context(id), workspaceMissing: !workspacePath, permissionMode: config.permissionMode, scheduler: this.schedule(), scheduleThreadId: id, projectsFile: this.projectsFile,
         selectBrowserUpload: async ({ signal } = {}) => {
           signal?.throwIfAborted();
           if (agent.browserCredentialAllowed !== true || agent.config?.backgroundJob || typeof this.selectBrowserUpload !== 'function') throw new Error('Choose upload files from a foreground desktop conversation.');
@@ -1180,19 +1368,29 @@ export class DesktopEngine {
       disabledSkills: this.desktopSettings.data.disabledSkills || [],
       journal: turn => recordTurn(turn, { timeZone: config.timeZone, transform: this.secretHistory.clean }),
       confirm: (name, detail, metadata) => {
-        const ask = () => this.approvals.request(id, name, detail, metadata);
+        // A detached child may outlive the turn; its prompt cannot hang forever.
+        const timed = metadata?.background === true
+          ? { ...metadata, onRegistered: requestId => { const timer = setTimeout(() => this.approvals.respond(requestId, 'no'), TASK_APPROVAL_TIMEOUT_MS); timer.unref?.(); } }
+          : metadata;
+        const ask = () => this.approvals.request(id, name, detail, timed);
         return this.voiceObservers?.get(id)?.approval?.(name, ask) ?? ask();
       },
       // Child prompts, results and summaries reach the renderer and the channel
       // bridge, so scrub them exactly like parent output before emitting.
-      onSubagentEvent: event => this.emit(this.secretHistory.clean({ ...event, threadId: id, turnId: this.turnIds?.get(id) || null })),
+      onSubagentEvent: event => {
+        this.emit(this.secretHistory.clean({ ...event, threadId: id, turnId: this.turnIds?.get(id) || null }));
+        this.onBackgroundSubagentEvent(id, event);
+      },
       onCompaction: event => this.emit({ ...event, type: 'context-compaction', threadId: id }),
       subagentTransform: value => this.secretHistory?.clean ? this.secretHistory.clean(value) : value,
       print: () => {}, write: () => {},
     });
     agent.model = model;
     agent.state ||= {};
-    agent.state.onJobEvent = () => this.emit({ type: WORKSPACE_CHANGED_EVENT, threadId: id });
+    agent.state.onJobEvent = payload => {
+      this.onJobEvent(id, payload);
+      this.emit({ type: WORKSPACE_CHANGED_EVENT, threadId: id });
+    };
     const saved = this._savedThread(id);
     agent.messages.push(...saved.messages);
     agent.state.todos = saved.todos;
@@ -1247,11 +1445,20 @@ export class DesktopEngine {
 
   assistant() { return this._assistant ||= new DesktopAssistant(this); }
 
-  async send(id, text, attachments = null, { surface = 'desktop', voiceBrain, voiceObserver, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId } = {}) {
+  async send(id, text, attachments = null, { surface = 'desktop', voiceBrain, voiceObserver, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId, source, taskId, automatic = false } = {}) {
     const prompt = String(text || '').trim();
     if (this.turns.has(id)) throw new Error('This teammate is already replying');
-    if (this.config?.provider === CHATGPT_BROWSER_PROVIDER && this.chatgptBrowser?.kind === CHATGPT_BROWSER_PROVIDER) return this.sendBrowser(id, prompt, attachments, { surface, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId });
+    // A user-typed turn resets the automatic-continuation budget.
+    if (!source) this.taskContinuations.delete(id);
+    if (this.config?.provider === CHATGPT_BROWSER_PROVIDER && this.chatgptBrowser?.kind === CHATGPT_BROWSER_PROVIDER) return this.sendBrowser(id, prompt, attachments, { surface, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId, source, taskId });
     const agent = this.agentFor(id);
+    // Full access is granted to this desktop chat; a phone or channel message
+    // must not silently run with it turned on.
+    const previousMode = agent.config.permissionMode;
+    if (!['desktop', 'island'].includes(surface) && previousMode === 'full') {
+      agent.config.permissionMode = 'auto';
+      if (agent.toolContext) agent.toolContext.permissionMode = 'auto';
+    }
     agent.browserCredentialAllowed = surface === 'desktop';
     // Island turns answer in a compact card: the style flag rides the
     // system prompt (never the transcript), and is cleared when the turn ends.
@@ -1262,7 +1469,7 @@ export class DesktopEngine {
     if (voiceObserver) { this.voiceObservers ||= new Map(); this.voiceObservers.set(id, voiceObserver); }
     const turnId = randomUUID();
     this.turnIds.set(id, turnId);
-    this.emit({ type: 'turn-start', threadId: id, turnId, model: voiceBrain?.model || agent.model, text: this.secretHistory.clean(prompt), attachments: files.map(file => ({ name: file.name, image: Boolean(file.dataUrl) })) });
+    this.emit({ type: 'turn-start', threadId: id, turnId, model: voiceBrain?.model || agent.model, text: this.secretHistory.clean(prompt), attachments: files.map(file => ({ name: file.name, image: Boolean(file.dataUrl) })), ...(source ? { source } : {}), ...(taskId ? { taskId } : {}) });
     let currentMessageId = null;
     const callbacks = {
       onMessageStart: () => { this.browserManager.reportPhase('thinking', id); currentMessageId = randomUUID(); this.emit({ type: 'message-start', threadId: id, messageId: currentMessageId }); },
@@ -1309,7 +1516,7 @@ export class DesktopEngine {
       const notice = await this.secretHistory.prepare(prompt);
       if (notice.stored.length) this.emit({ type: 'secret-notice', message: `Saved securely: ${notice.stored.join(', ')}.` });
       else if (notice.redacted && !this.secretNoticeSeen && this.secretHistory.enabled) { this.secretNoticeSeen = true; this.emit({ type: 'secret-notice', message: 'Secrets in this conversation are removed from saved history.' }); }
-      const run = () => agent.send(prompt, { ...callbacks, attachments: files, assistantSurface: surface, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId });
+      const run = () => agent.send(prompt, { ...callbacks, attachments: files, assistantSurface: surface, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId, automatic, taskId });
       return voiceObserver ? withVoiceBrain(agent, voiceBrain, run) : run();
     }).then(reply => {
       this.browserManager.reportPhase('finished', id);
@@ -1321,6 +1528,10 @@ export class DesktopEngine {
       if (!agent.cancelled?.()) this.emit({ type: 'error', threadId: id, message: this.secretHistory.clean(err.message || String(err)) });
       throw err;
     }).finally(() => {
+      if (agent.config.permissionMode !== previousMode) {
+        agent.config.permissionMode = previousMode;
+        if (agent.toolContext) agent.toolContext.permissionMode = previousMode;
+      }
       // The island style flag must not leak into later turns or the saved
       // session on this thread: scrub it before persisting.
       agent.islandTurn = false;
@@ -1329,12 +1540,13 @@ export class DesktopEngine {
       saveSession(this.sessionFile(id), { savedAt: new Date().toISOString(), model: agent.model, messages: agent.messages, todos: agent.state?.todos || [], projectId: agent.projectId, journaled: agent.journalComplete }, { transform: this.secretHistory.clean });
       this.turns.delete(id);
       this.turnIds.delete(id);
-      this.approvals.cancelThread(id);
+      this.approvals.cancelThread(id, entry => this.backgroundTasks.ownsApproval(entry));
       this.credentialRequests.cancelThread(id);
       this.browserManager.credentials?.clear?.(id);
       agent.browserCredentialAllowed = false;
       this.emit({ type: 'turn-end', threadId: id, turnId });
       void this.flushRoutineDeliveries(id).catch(err => this.emit({ type: 'scheduler-error', message: err.message }));
+      void this.flushTaskDeliveries(id).catch(err => this.emit({ type: 'task-error', threadId: id, message: err.message }));
       this.emit({ type: WORKSPACE_CHANGED_EVENT, threadId: id });
     });
     this.turns.set(id, work);
@@ -1456,7 +1668,7 @@ export class DesktopEngine {
     return buildHandoff({ objective, corrections, project, ...receipts }, { transform: this.secretHistory.clean });
   }
 
-  async sendBrowser(id, prompt, attachments, { surface, resumeOperationId, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId } = {}) {
+  async sendBrowser(id, prompt, attachments, { surface, resumeOperationId, assistantTaskId, assistantGoal, assistantSourceTaskId, assistantRoutineId, source, taskId } = {}) {
     if (assistantTaskId && !resumeOperationId) throw new Error('Continue this browser task through its saved native operation');
     const context = this.browserContext(id);
     if (!prompt && !attachments?.length) throw new Error('Write a message or attach a file first');
@@ -1471,7 +1683,7 @@ export class DesktopEngine {
     if (assistantTaskId) for (const state of this.browserToolStates?.values() ?? []) if (state.ownerThreadId === id) state.todos = structuredClone(task.record.checklist);
     const controller = new AbortController();
     this.browserControllers ??= new Map(); this.browserControllers.set(id, controller);
-    this.emit({ type: 'turn-start', threadId: id, turnId, model: this.chatgptBrowser.view().selectedModel ?? '', text: this.secretHistory.clean(prompt), attachments: uploads.map(file => ({ name: file.name, image: file.mimeType.startsWith('image/') })) });
+    this.emit({ type: 'turn-start', threadId: id, turnId, model: this.chatgptBrowser.view().selectedModel ?? '', text: this.secretHistory.clean(prompt), attachments: uploads.map(file => ({ name: file.name, image: file.mimeType.startsWith('image/') })), ...(source ? { source } : {}), ...(taskId ? { taskId } : {}) });
     this.emit({ type: 'message-start', threadId: id, messageId });
     const messages = [...saved.messages];
     let user = resumeOperationId ? messages.find(message => message.role === 'user' && message.browserOperationId === resumeOperationId) : null;
@@ -1515,16 +1727,17 @@ export class DesktopEngine {
       throw error;
     }).finally(() => {
       persist();
-      this.turns.delete(id); this.browserControllers.delete(id); this.browserTaskRuns.delete(id); this.approvals.cancelThread(id); this.credentialRequests.cancelThread(id);
+      this.turns.delete(id); this.browserControllers.delete(id); this.browserTaskRuns.delete(id); this.approvals.cancelThread(id, entry => this.backgroundTasks.ownsApproval(entry)); this.credentialRequests.cancelThread(id);
       this.emit({ type: 'message-end', threadId: id, messageId }); this.emit({ type: 'turn-end', threadId: id, turnId });
       // Same rule as a typed turn: results held during this turn are released now.
       void this.flushRoutineDeliveries(id).catch(err => this.emit({ type: 'scheduler-error', message: err.message }));
+      void this.flushTaskDeliveries(id).catch(err => this.emit({ type: 'task-error', threadId: id, message: err.message }));
     });
     this.turns.set(id, work); void work.catch(() => {}); return { turnId };
   }
 
   cancel(id) {
-    this.approvals.cancelThread(id);
+    this.approvals.cancelThread(id, entry => this.backgroundTasks.ownsApproval(entry));
     this.credentialRequests.cancelThread(id);
     this.browserManager.cancel(id);
     if (this.browserControllers?.has(id)) { this.browserControllers.get(id).abort(); return this.chatgptBrowser.cancel(id); }
@@ -1572,6 +1785,10 @@ export class DesktopEngine {
       this.cancel(id);
       await this.turns.get(id)?.catch(() => {});
     }
+    await this.cancelAgentWork(this.agents.get(id));
+    for (const task of this.backgroundTasks.list(id)) this.backgroundTasks.cancel(task.taskId);
+    for (const [taskId, task] of this.taskDeliveries) if (task.threadId === id) this.taskDeliveries.delete(taskId);
+    this.taskContinuations.delete(id);
     this.agents.delete(id);
     const removed = this.teammates.delete(id);
     if (removed) {
@@ -1587,8 +1804,10 @@ export class DesktopEngine {
     await this.scheduler?.stop();
     if (this.projectFileWatcher) { fs.unwatchFile(this.projectsFile, this.projectFileWatcher); this.projectFileWatcher = null; }
     await this.channels.stopAll().catch(() => {});
+    this.backgroundTasks.cancelAll();
     this.approvals.cancelAll();
     this.credentialRequests.cancelAll();
+    for (const agent of this.agents.values()) await this.cancelAgentWork(agent);
     for (const id of this.turns.keys()) this.agents.get(id)?.cancel();
     await this.browserManager.close();
     await this.mcp.closeAll();

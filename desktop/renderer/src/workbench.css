@@ -103,7 +103,17 @@
 .desktop-workbench .welcome-prompts button:hover { background: var(--surface); color: var(--text); border-color: var(--edge-strong); }
 .desktop-workbench .blank-workspace { padding: 30px; }
 .desktop-workbench .blank-workspace .button-primary { display: inline-flex; align-items: center; gap: 7px; margin-top: 16px; }
-.desktop-workbench .user-bubble { border: 0; border-radius: 18px 18px 5px 18px; background: var(--surface); color: var(--text); font-size: 14px; line-height: 1.6; }
+.desktop-workbench .user-bubble {
+  max-width: min(78%, 640px);
+  padding: 13px 17px;
+  border: 1px solid color-mix(in srgb, var(--gold) 18%, var(--edge));
+  border-radius: 18px 18px 5px 18px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--gold) 12%, var(--surface)), color-mix(in srgb, var(--gold) 5%, var(--surface)));
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.62;
+  box-shadow: 0 2px 12px rgba(0,0,0,.12);
+}
 /* A compaction recap sits where old turns used to be: quiet, labelled, and
    visually distinct from a real user bubble so nobody misreads it as typed. */
 .desktop-workbench .compacted-message { margin: 4px 0; }
@@ -507,9 +517,19 @@
 .phone-field > span { color: var(--text-dim); font-size: 10px; }
 .phone-inline-warning { margin-top: 10px !important; color: var(--danger) !important; font-size: 10.5px !important; }
 .phone-device-list { display: grid; }
-.phone-device-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; padding: 15px 0; border-bottom: 1px solid var(--edge); }
-.phone-device-row:first-child { padding-top: 0; }
-.phone-device-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.phone-device-block { border-bottom: 1px solid var(--edge); }
+.phone-device-block:first-child { padding-top: 0; }
+.phone-device-block:last-child { border-bottom: 0; padding-bottom: 0; }
+.phone-device-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; padding: 15px 0 8px; }
+.phone-device-block:first-child > .phone-device-row { padding-top: 0; }
+.phone-activity { display: grid; gap: 8px; padding: 2px 0 13px; }
+.phone-activity-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text-dim); font-size: 10px; letter-spacing: .03em; text-transform: uppercase; }
+.phone-counters { display: flex; flex-wrap: wrap; gap: 6px; }
+.phone-counter { padding: 3px 8px; border: 1px solid var(--edge); border-radius: 999px; background: var(--surface); color: var(--text-soft); font-size: 10px; }
+.phone-watching { margin: 0 !important; color: var(--text-soft); font-size: 10.5px; overflow-wrap: anywhere; }
+.phone-activity-log { display: grid; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--edge); }
+.phone-activity-entry { display: flex; justify-content: space-between; gap: 10px; color: var(--text-dim); font-size: 10px; }
+.phone-activity-entry span { color: var(--text-soft); overflow-wrap: anywhere; }
 .phone-device-copy { flex: 1; min-width: 130px; }
 .phone-device-copy strong { display: block; color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
 .phone-device-copy small { display: block; margin-top: 4px; color: var(--text-dim); font-size: 10px; line-height: 1.5; }

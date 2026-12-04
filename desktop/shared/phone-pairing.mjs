@@ -35,7 +35,7 @@ export const MAX_REQUEST_BYTES = 16384;
 
 // Additive browser continuity contract; native v1 {version,prompt} stays valid.
 export const PHONE_CLIENT_ROOT = `${PHONE_PAIRING_ROOT}/phone`;
-export const PHONE_ROUTES = Object.freeze({ pair: `${PHONE_PAIRING_ROOT}/pair`, revoke: `${PHONE_PAIRING_ROOT}/pair/revoke`, capabilities: `${PHONE_PAIRING_ROOT}/capabilities`, runs: `${PHONE_PAIRING_ROOT}/runs`, history: `${PHONE_PAIRING_ROOT}/history`, tasks: `${PHONE_PAIRING_ROOT}/tasks`, context: `${PHONE_PAIRING_ROOT}/context` });
+export const PHONE_ROUTES = Object.freeze({ pair: `${PHONE_PAIRING_ROOT}/pair`, revoke: `${PHONE_PAIRING_ROOT}/pair/revoke`, capabilities: `${PHONE_PAIRING_ROOT}/capabilities`, runs: `${PHONE_PAIRING_ROOT}/runs`, history: `${PHONE_PAIRING_ROOT}/history`, tasks: `${PHONE_PAIRING_ROOT}/tasks`, context: `${PHONE_PAIRING_ROOT}/context`, sessions: `${PHONE_PAIRING_ROOT}/sessions`, push: `${PHONE_PAIRING_ROOT}/push`, pushRegister: `${PHONE_PAIRING_ROOT}/push/register` });
 export const PHONE_HISTORY_LIMIT = 40; // Visible user/assistant messages, never raw tools or hidden history.
 export const PHONE_HISTORY_CHARS = 24000; // Total excerpt characters returned per history request.
 export const PHONE_TASK_LIMIT = 30; // Most recent tasks in the assigned conversation.
@@ -49,6 +49,42 @@ export const PHONE_CONTEXT_LIMIT = 20; // Maximum unconsumed previews across all
 export const PHONE_POLL_MS = 1000; // Browser run and pairing refresh interval in milliseconds.
 export const PHONE_REQUEST_TIMEOUT_MS = 15000; // Browser HTTP request budget, independent of assistant run duration.
 export const PHONE_SESSION_KEY = 'ankita-phone-session'; // Per-tab sessionStorage only; never localStorage/cookies.
+
+// Session browsing: a paired phone may list and message any teammate on this computer.
+export const PHONE_SESSION_ID_SOURCE = '[A-Za-z0-9][A-Za-z0-9_-]{0,63}'; // Teammate ids are slugs, never UUIDs.
+export const PHONE_SESSION_ID_PATTERN = new RegExp(`^${PHONE_SESSION_ID_SOURCE}$`);
+export const PHONE_SESSION_LIMIT = 24; // Most recent teammates returned in one list.
+export const PHONE_SESSION_MESSAGE_LIMIT = 40; // Visible user/assistant messages per session read.
+export const PHONE_SESSION_TOOL_LIMIT = 20; // Tool receipts per session read.
+export const PHONE_SESSION_TRANSCRIPT_CHARS = 24000; // Total excerpt characters returned per session read.
+export const MAX_SESSION_EVENTS = 256; // Ring-buffer depth per watched session.
+export const SESSION_WATCH_TTL_MS = 120000; // An idle watch expires after two minutes without a poll.
+export const MAX_SESSION_WATCHERS = 12; // Concurrent watches across all devices.
+export const MAX_WATCHERS_PER_DEVICE = 4; // Concurrent watches one phone may hold.
+export const WATCH_SWEEP_MS = 30000; // Background sweep interval for expired watches.
+export const PHONE_SESSION_READ_BYTES = 262144; // Bytes: JSON-encoded transcript entries returned per session read.
+export const PHONE_SESSION_PENDING_LIMIT = 8; // Pending approvals included per session read.
+export const DEVICE_RATE_WINDOW_MS = 60000; // Counting window for per-device request limits.
+export const DEVICE_RATE_LIMITS = Object.freeze({ message: 12, approval: 40, stop: 10, read: 480 }); // Requests per window; reads cover run polling every 300 ms.
+export const DEVICE_TURN_WINDOW_MS = 3600000; // Hourly window for turns started from one device.
+export const DEVICE_TURNS_PER_WINDOW = 30; // Turns one phone may start per hour.
+export const DEVICE_ACTIVITY_LIMIT = 50; // Audit entries kept in memory.
+export const EMIT_DEBOUNCE_MS = 250; // Trailing debounce for renderer snapshots during polling.
+
+// Expo push delivery for phones that are away from the app.
+export const PUSH_TOKEN_PATTERN = /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]+\]$/;
+export const PUSH_SEND_URL = 'https://exp.host/--/api/v2/push/send';
+export const PUSH_MIN_INTERVAL_MS = 20000; // Per-device floor between alerts.
+export const PUSH_DEDUPE_MS = 60000; // Same turn/approval is never alerted twice.
+export const PUSH_MAX_PER_HOUR = 30; // Alerts per device per hour.
+export const PUSH_SCOPE = Object.freeze({ assigned: 'assigned', all: 'all' });
+export const PUSH_LABEL_CHARS = 80; // Teammate/computer labels in the alert body.
+export const PUSH_FILE = 'phone-push-tokens.json'; // Token and ticket store beside the device list.
+export const PUSH_TIMEOUT_MS = 10000; // Outbound Expo push request budget.
+export const PUSH_RESPONSE_BYTES = 65536; // Expo push response ceiling before JSON parsing.
+export const PUSH_RECEIPT_URL = 'https://exp.host/--/api/v2/push/getReceipts';
+export const PUSH_RECEIPT_DELAY_MS = 900000; // Expo usually has receipts within 15 minutes.
+export const PUSH_TICK_MS = 60000; // Background receipt sweep interval.
 
 export function phoneBrowserUrl({ address, code, fingerprint }) {
   const url = new URL(address);

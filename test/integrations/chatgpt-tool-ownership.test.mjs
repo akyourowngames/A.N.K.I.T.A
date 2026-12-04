@@ -78,6 +78,17 @@ test('exact request ownership refuses concurrent conflict and host-context chang
   await assert.rejects(owners.resolve({ leaseId: binding.leaseId, requestId: 'missing' }), /observed/i);
 });
 
+test('adopting a blank opening preserves its observed first-turn worker tool owner', async () => {
+  const owners = new RequestOwners({ timeoutMs: 1 });
+  const opening = { ...binding, conversationId: null, openingId: crypto.randomUUID() };
+  owners.bind(opening); owners.observe(opening, ['worker-request']);
+  const adopted = { ...opening, conversationId: binding.conversationId };
+  owners.bind(adopted, { preserve: true });
+  const owner = await owners.resolve({ leaseId: binding.leaseId, requestId: 'worker-request' });
+  assert.equal(owner.leaseId, binding.leaseId);
+  assert.equal(owner.openingId, opening.openingId);
+});
+
 test('disconnect after a committed native write drains its receipt and a retry executes exactly once', async () => {
   const receipts = new PersistentToolReceipts({ directory: path.join(directory, 'disconnect') });
   let entered, finish, calls = 0;
@@ -124,11 +135,11 @@ test('real native HTTP preserves a fixture driver image and fresh target readbac
       return { content: [{ type: 'text', text: 'fixture native window' }, image], structuredContent: {
         snapshot_id: 'fresh-snapshot-one', elements: [{ index: 0, role: 'textbox', element_token: 'fresh-target-one' }] }, isError: false };
     } };
-  const host = new ToolHost({ context: { cwd: directory, workspacePath: directory, config: { [COMPUTER_DIRECT_CONFIG]: true } }, mcp,
+  const host = new ToolHost({ context: { cwd: directory, workspacePath: directory, coreAllTools: true, config: { [COMPUTER_DIRECT_CONFIG]: true } }, mcp,
     authorize: () => { approvals++; return false; } });
   const gateway = await createToolGateway({ leaseId: binding.leaseId, hostForLease: () => host, resolveRequestOwner: async () => binding,
     receipts: new PersistentToolReceipts({ directory: path.join(directory, 'native-images') }) });
-  const client = new McpClient({ transport: 'http', url: gateway.urls.desktop, headers: { 'x-request-id': 'native-image-fixture/hop' } });
+  const client = new McpClient({ transport: 'http', url: gateway.urls.core ?? Object.values(gateway.urls)[0], headers: { 'x-request-id': 'native-image-fixture/hop' } });
   try {
     await client.connect();
     const observed = await client.callTool(`mcp__${COMPUTER_MCP_ID}__get_window_state`, { session: 'untrusted-session' });

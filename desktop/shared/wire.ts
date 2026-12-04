@@ -3,9 +3,12 @@ import type { CHATGPT_CONNECTION_CHANGED, ChatGptConnectionState } from './chatg
 import type { VoiceState } from './voice.mjs';
 export type { VoiceState, VoiceStatus } from './voice.mjs';
 
+export type PermissionMode = 'ask' | 'auto' | 'full';
+
 export type Teammate = {
   id: string; name: string; color: string; emoji: string; persona: string;
-  projectId: string | null; model: string | null; createdAt: string; updatedAt: string;
+  projectId: string | null; model: string | null; permissionMode?: PermissionMode | null;
+  createdAt: string; updatedAt: string;
   lastMessage: string; lastMessageAt: string | null;
 };
 
@@ -31,13 +34,14 @@ export type DesktopPreferences = {
   provider: string; model: string; customApiBase: string; appearance: 'graphite' | 'mono' | 'slate';
   contextWindow: number; maxTokens: number;
   contextCompaction?: boolean;
+  permissionMode: PermissionMode; permissionModeConfirmedAt: number | null;
   voiceWakeWord?: boolean; voiceStopWord?: boolean; voiceIdleMs?: number; voiceStandbyMs?: number; voiceFollowUpMs?: number;
   imageApiBase: string; imageModel: string;
   username: string; timeZone: string; profileSetupDone: boolean;
   hasCustomApiKey: boolean; hasGroqKey: boolean; hasKiloKey: boolean; hasComposioKey: boolean;
   hasImageApiKey: boolean; hasUnsplashAccessKey: boolean; hasPixabayApiKey: boolean;
 };
-export type DesktopSettingsUpdate = Partial<Pick<DesktopPreferences, 'provider' | 'model' | 'customApiBase' | 'appearance' | 'contextWindow' | 'maxTokens' | 'contextCompaction' | 'imageApiBase' | 'imageModel' | 'username' | 'timeZone' | 'profileSetupDone' | 'voiceProvider' | 'voiceApiBase' | 'voiceModel' | 'voiceWakeWord' | 'voiceStopWord' | 'voiceIdleMs' | 'voiceStandbyMs' | 'voiceFollowUpMs'>> & {
+export type DesktopSettingsUpdate = Partial<Pick<DesktopPreferences, 'provider' | 'model' | 'customApiBase' | 'appearance' | 'contextWindow' | 'maxTokens' | 'contextCompaction' | 'permissionMode' | 'permissionModeConfirmedAt' | 'imageApiBase' | 'imageModel' | 'username' | 'timeZone' | 'profileSetupDone' | 'voiceProvider' | 'voiceApiBase' | 'voiceModel' | 'voiceWakeWord' | 'voiceStopWord' | 'voiceIdleMs' | 'voiceStandbyMs' | 'voiceFollowUpMs'>> & {
   secretScrubbing?: boolean; secretWarningSeen?: boolean;
   customApiKey?: string; groqApiKey?: string; kiloApiKey?: string; composioApiKey?: string;
   sarvamApiKey?: string; basetenApiKey?: string; voiceApiKey?: string; micDevice?: string; voiceOutputDevice?: string;
@@ -87,16 +91,27 @@ export type RoutineBudget = { maxRunsPerDay: number; maxTokensPerDay: number; ma
 export type JobReceipt = { runId: string; routineId: string; threadId: string; name: string; status: string; reason?: string | null; text: string; ownerMissing?: boolean; proof: { url: string | null; screenshot: string | null } | null; at: string; silent?: boolean; deliveryFailed?: boolean; failureStreak?: number };
 export type Routine = { id: string; name: string; description?: string; kind?: 'routine' | 'heartbeat'; browserPolicy?: 'autonomous' | 'scoped'; executionPolicy?: 'complete' | 'bounded'; cron: string; cronLabel: string; prompt: string; threadId: string | null; deliveryThreadId: string | null; allow: RoutineAllow; budget: RoutineBudget; timeoutMs: number; headless: boolean; onNewRequest: 'pause-ask' | 'deny'; enabled: boolean; ownerMissing: boolean; pausedReason: string | null; nextRunAt: string | null; nextRunIn: number | null; timeZone: string; running: boolean; step: number; scope: string | null; needsApproval: boolean; lastStatus: string | null; lastReason?: string | null; lastSummary: string | null; lastReceipt?: JobReceipt; draft?: boolean; draftPatch?: Partial<Routine>; pendingApproval?: { requestId: string; runId: string; redactedDetail: string; expiresAt: string } | null; failureStreak?: number; pendingHeartbeatAt?: string | null; coalescedHeartbeats?: number };
 export type ChatMessage =
-  | { id: string; role: 'user' | 'assistant'; content: string; job?: JobReceipt; reasoning?: string; attachments?: { name: string; image?: boolean }[]; compacted?: boolean }
+  | { id: string; role: 'user' | 'assistant'; content: string; job?: JobReceipt; reasoning?: string; attachments?: { name: string; image?: boolean }[]; compacted?: boolean; automatic?: boolean; taskId?: string | null }
   | { id: string; role: 'tool'; callId: string; name: string; args: unknown; result: string; isError: boolean; startedAt?: number; endedAt?: number; hidden?: boolean };
 
 export type PhonePairingState = 'starting' | 'ready' | 'offline' | 'unsupported' | 'error';
 export type PhonePairingInvitation = { id: string; code: string; expiresAt: string; address: string; fingerprint: string; attemptsLeft: number };
 export type PhonePairingInvitationResult = PhonePairingInvitation & { uri: string; qr: string; browserUrl: string; browserQr: string };
 export type PhonePairingRequest = { requestId: string; deviceName: string; platform: string; createdAt: string; expiresAt: string };
+export type PhonePairingActivity = {
+  watching: { sessionId: string; lastPollAt: string | null }[];
+  lastPollAt: string | null; lastActionAt: string | null;
+  counters: { messages: number; approvals: number; stops: number; reads: number };
+};
 export type PhonePairingDevice = {
   id: string; name: string; platform: string; teammateId: string; teammateName: string;
   createdAt: string; lastSeenAt: string | null; online: boolean; activeRun: string | null;
+  activity: PhonePairingActivity;
+};
+export type PhoneActivityEntry = {
+  at: string; deviceId: string; deviceName: string;
+  action: 'message' | 'approval' | 'stop' | 'watch' | 'read';
+  sessionId: string | null; outcome: 'ok' | 'denied' | 'error';
 };
 export type PhonePairingSnapshot = {
   state: PhonePairingState; error: string | null; address: string | null; name: string; port: number | null;
@@ -104,6 +119,8 @@ export type PhonePairingSnapshot = {
   browserUrl?: string | null;
   invitation: PhonePairingInvitation | null; pending: PhonePairingRequest[];
   devices: PhonePairingDevice[]; teammates: { id: string; name: string }[];
+  activity?: PhoneActivityEntry[];
+  push?: { enabled: boolean; registered: number };
 };
 
 export type SubagentUsage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; estimated_cost?: number };
@@ -132,6 +149,14 @@ export type UpdateEvent =
   | { type: 'unsupported' }
   | { type: 'error'; message: string };
 
+export type BackgroundTask = {
+  taskId: string; kind: 'subagent' | 'command'; threadId: string; parentCallId?: string | null;
+  label: string; status: string; startedAt: number; endedAt: number | null; durationMs?: number;
+  exit?: number | null; jobId?: string | null; transcript?: string | null; tail?: string;
+  prompt?: string; workspacePath?: string | null; error?: string | null;
+  background?: true; capped?: boolean;
+};
+
 export type EngineEvent = (
   | { type: 'assistant-task-changed'; threadId: string; taskId: string }
   | { type: 'assistant-knowledge-changed' }
@@ -145,6 +170,9 @@ export type EngineEvent = (
   | { type: 'routine-run-start' | 'routine-run-step' | 'routine-run-end' | 'routine-queued'; threadId: string; routineId: string; runId: string; scope?: string; step?: number; detail?: string; reason?: string; status?: string }
   // Authoritative refresh of the waiting-result list for one teammate.
   | { type: 'routine-delivery-state'; threadId: string; pending: { runId: string; routineId: string; name: string; status: string; at: string }[] }
+  | ({ type: 'task-started' | 'task-end' } & BackgroundTask)
+  | { type: 'task-queued'; threadId: string; taskId: string; kind: 'subagent' | 'command'; label: string }
+  | { type: 'task-capped' | 'task-error'; threadId: string; taskId?: string; label?: string; message?: string }
   | ({ type: 'routine-result'; messageId: string; content: string } & JobReceipt)
   | { type: 'routine-failed'; threadId?: string; routineId: string; status: string; text?: string }
   | { type: 'routine-approval-ended'; requestId: string; routineId: string; threadId: string; outcome: string }
@@ -165,11 +193,11 @@ export type EngineEvent = (
   | { type: typeof CHATGPT_CONNECTION_CHANGED; state: ChatGptConnectionState }
   | { type: 'browser-install-progress'; text: string }
   | { type: 'browser-state'; threadId: string | null; state: BrowserSessionView }
-  | { type: 'approval-resolved'; requestId: string }
+  | { type: 'approval-resolved'; requestId: string; threadId?: string }
   | { type: 'workspace-changed'; threadId: string; open?: boolean }
   | { type: 'model-changed'; threadId: string; model: string }
-  | { type: 'turn-start'; threadId: string; turnId: string; model: string; text: string; source?: 'routine' | 'voice'; attachments?: { name: string; image?: boolean }[] }
-  | { type: 'turn-end'; threadId: string; turnId: string; source?: 'voice' }
+  | { type: 'turn-start'; threadId: string; turnId: string; model: string; text: string; source?: 'routine' | 'voice' | 'task'; taskId?: string; attachments?: { name: string; image?: boolean }[] }
+  | { type: 'turn-end'; threadId: string; turnId: string; source?: 'voice' | 'task' }
   | { type: 'skills-loaded'; threadId: string; turnId: string; names: string[] }
   | { type: 'context-compaction'; threadId: string; phase: 'started' | 'completed' | 'skipped'; summary?: string; beforeMessages?: number; afterMessages?: number }
   | { type: 'message-start' | 'message-end' | 'message-reset'; threadId: string; messageId: string }

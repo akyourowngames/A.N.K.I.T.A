@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PhonePush } from '../../desktop/electron/phone-push.mjs';
+
+const TOKEN = 'ExponentPushToken[fixture-token]';
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+function fixture() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-push-'));
+  const file = path.join(directory, 'push.json');
+  const listeners = new Set();
+  const teammates = [{ id: 'chief', name: 'Chief' }, { id: 'research', name: 'Research desk' }];
+  const devices = { d1: { id: 'd1', teammateId: 'chief' }, d2: { id: 'd2', teammateId: 'research' } };
+  let watching = false, now = 1_000_000, reply = { status: 'ok', id: 'ticket-1' }, receipt = { status: 'ok' };
+  const calls = [];
+  const fetcher = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    if (String(url).endsWith('/getReceipts')) return { ok: true, text: async () => JSON.stringify({ data: { 'ticket-1': receipt } }) };
+    return { ok: true, text: async () => JSON.stringify({ data: [reply] }) };
+  };
+  const push = new PhonePush({
+    file, engine: { onEvent: listener => { listeners.add(listener); return () => listeners.delete(listener); } },
+    teammates: () => teammates, deviceFor: id => devices[id], watching: () => watching,
+    computer: 'studio', fetcher, now: () => now,
+  });
+  push.attach();
+  return {
+    push, calls,
+    emit: event => { for (const listener of listeners) listener(event); },
+    advance: ms => { now += ms; },
+    watching: value => { watching = value; },
+    reply: value => { reply = value; },
+    receipt: value => { receipt = value; },
+    close: () => { push.close(); fs.rmSync(directory, { recursive: true, force: true }); },
+  };
+}
+
+test('push registration validates tokens and scopes and never echoes the token', t => {
+  const f = fixture();
+  t.after(f.close);
+  assert.throws(() => f.push.register('d1', { token: 'nope', scope: 'all' }), /valid push token/);
+  assert.throws(() => f.push.register('d1', { token: TOKEN, scope: 'everyone' }), /teammate/);
+  assert.deepEqual(f.push.register('d1', { token: TOKEN, scope: 'assigned' }), { registered: true, scope: 'assigned' });
+  assert.deepEqual(f.push.status('d1'), { registered: true, scope: 'assigned' });
+  assert.equal(JSON.stringify(f.push.summary()).includes('[fixture-token]'), false);
+  f.push.removeDevice('d1');
+  assert.deepEqual(f.push.status('d1'), { registered: false, scope: null });
+});
+
+test('alerts carry only labels and a session id, and duplicate turns are not resent', async t => {
+  const f = fixture();
+  t.after(f.close);
+  f.push.register('d1', { token: TOKEN, scope: 'all' });
+  f.emit({ type: 'approval-request', threadId: 'chief', requestId: 'req-1', toolName: 'write_file', detail: 'SECRET ARGS' });
+  await settle();
+  assert.equal(f.calls.length, 1);
+  const body = f.calls[0].body;
+  assert.equal(body.title, 'Ankita needs approval');
+  assert.match(body.body, /Chief · studio/);
+  assert.deepEqual(body.data, { v: 1, kind: 'approval', sessionId: 'chief' });
+  assert.equal(JSON.stringify(body).includes('SECRET ARGS'), false);
+  f.emit({ type: 'approval-request', threadId: 'chief', requestId: 'req-1' });
+  await settle();
+  assert.equal(f.calls.length, 1, 'the same approval is not alerted twice');
+  f.advance(70000);
+  f.emit({ type: 'turn-end', threadId: 'chief', turnId: 'turn-9' });
+  await settle();
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[1].body.title, 'Ankita finished a reply');
+});
+
+test('assigned scope, active watching and the interval gate deliveries', async t => {
+  const f = fixture();
+  t.after(f.close);
+  f.push.register('d1', { token: TOKEN, scope: 'assigned' });
+  f.emit({ type: 'turn-end', threadId: 'research', turnId: 'turn-1' });
+  await settle();
+  assert.equal(f.calls.length, 0, 'assigned scope ignores other teammates');
+  f.emit({ type: 'turn-end', threadId: 'chief', turnId: 'turn-2' });
+  await settle();
+  assert.equal(f.calls.length, 1);
+  f.advance(20000);
+  f.emit({ type: 'turn-end', threadId: 'chief', turnId: 'turn-3' });
+  await settle();
+  assert.equal(f.calls.length, 2);
+  f.advance(1000);
+  f.emit({ type: 'turn-end', threadId: 'chief', turnId: 'turn-4' });
+  await settle();
+  assert.equal(f.calls.length, 2, 'per-device floor suppresses a burst');
+  f.watching(true);
+  f.advance(60000);
+  f.emit({ type: 'turn-end', threadId: 'chief', turnId: 'turn-5' });
+  await settle();
+  assert.equal(f.calls.length, 2, 'an open app is not alerted');
+});
+
+test('a token Expo says is unregistered is removed', async t => {
+  const f = fixture();
+  t.after(f.close);
+  f.push.register('d1', { token: TOKEN, scope: 'all' });
+  f.reply({ status: 'error', details: { error: 'DeviceNotRegistered' } });
+  f.emit({ type: 'turn-end', threadId: 'chief', turnId: 'turn-1' });
+  await settle();
+  await settle();
+  assert.deepEqual(f.push.status('d1'), { registered: false, scope: null });
+});
+
+test('receipts remove a token rejected after the send was accepted', async t => {
+  const f = fixture();
+  t.after(f.close);
+  f.push.register('d1', { token: TOKEN, scope: 'all' });
+  f.emit({ type: 'turn-end', threadId: 'chief', turnId: 'turn-1' });
+  await settle();
+  await settle();
+  assert.equal(f.push.status('d1').registered, true);
+  f.receipt({ status: 'error', details: { error: 'DeviceNotRegistered' } });
+  f.advance(900000);
+  await f.push.tick();
+  assert.deepEqual(f.push.status('d1'), { registered: false, scope: null });
+  assert.ok(f.calls.some(item => String(item.url).endsWith('/getReceipts') && item.body.ids.includes('ticket-1')));
+});

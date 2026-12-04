@@ -7,6 +7,15 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+- **Detached tools, workspace guard and permission modes.** Background workers now keep working after the parent turn and task end (the finished parent checkpoint is no longer inherited). Interactive chats require a chosen folder before file, command, Git or delegation work, and every tool error is shown instead of a generic "Failed". Settings and the chat header offer **Ask / Auto (workspace) / Full access**, with the default Auto, a confirmation for Full, and background/remote surfaces capped. Completion notices are structured cards, excluded from memory, and the automatic follow-up waits briefly while the composer stays usable.
+
+- **Background tasks.** Delegated sub-agents and long-running commands keep working after the turn that started them ends, including when the turn is stopped. When one finishes, Ankita receives a typed completion notice and continues the conversation automatically (queued behind a live turn, capped at three consecutive auto-turns). The chat header lists running tasks with a per-task Stop. Background work is cancelled on quit, not resumed after a restart. See [background tasks](docs/background-tasks.md).
+
+- **Phone security hardening.** Android now requires the scanned computer fingerprint (per-origin pins, no silent system-trust fallback); pairings without one are marked for re-pairing. Per-device request windows and an hourly turn budget return 429; session reads share a 256 KiB newest-first budget; revoked phones get a clear state; watches expire on a timer and release on unwatch; approvals record the answering device.
+- **Phone activity panel.** Settings → Phone shows which sessions each phone is watching, its last poll, counters for messages/approvals/stops/reads, and a short action log containing no message text or tool arguments.
+- **Phone push alerts.** Optional Expo push for approval-needed and finished turns, with assigned/all scope, dedupe, per-device interval and hourly caps, receipt handling, and automatic cleanup of unregistered tokens. See [phone push](docs/phone-push.md).
+- **Phone session browsing.** A paired phone can list every teammate on the desktop, read its recent conversation, watch tool activity and approvals for turns started on either device, send a message, answer an approval, and stop the current turn. This stays on the same LAN HTTPS bridge with the existing per-phone key; a future relay can forward the same requests unchanged. See [phone pairing](docs/guides/phone-pairing.md).
+
 ## [2.7.6] - 2026-11-27
 
 ### Added

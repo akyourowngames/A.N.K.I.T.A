@@ -7,7 +7,12 @@ export const sameBinding = sameBrowserBinding;
 /** Joins native HTTP metadata to one currently bound conversation. Never chooses by recency. */
 export class RequestOwners {
   constructor({ timeoutMs = OWNER_WAIT_MS } = {}) { this.timeoutMs = timeoutMs; this.events = new EventEmitter(); this.records = new Map(); this.baseline = new Set(); }
-  bind(binding) { this.binding = Object.freeze({ ...binding }); this.records.clear(); this.baseline.clear(); this.events.emit('change'); }
+  bind(binding, { preserve = false } = {}) {
+    const keep = preserve && this.binding && sameBinding(this.binding, binding);
+    this.binding = Object.freeze({ ...binding });
+    if (!keep) { this.records.clear(); this.baseline.clear(); }
+    this.events.emit('change');
+  }
   clear() { this.binding = null; this.records.clear(); this.baseline.clear(); this.events.emit('change'); }
   prime(ids) { for (const value of ids.slice(0, MAX_REQUEST_IDS)) { const id = normalizeRequestId(value); if (id) this.baseline.add(id); } }
   observe(binding, ids) {

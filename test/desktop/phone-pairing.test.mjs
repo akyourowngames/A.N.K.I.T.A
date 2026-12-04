@@ -5,8 +5,8 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { DesktopEngine } from '../../desktop/electron/engine.mjs';
-import { PhonePairing } from '../../desktop/electron/phone-pairing.mjs';
-import { parsePairingUri, formatPairingCode, normalizePairingCode, FINGERPRINT_PATTERN, PHONE_PAIRING_ROOT } from '../../desktop/shared/phone-pairing.mjs';
+import { PhonePairing, lanAddresses } from '../../desktop/electron/phone-pairing.mjs';
+import { parsePairingUri, formatPairingCode, normalizePairingCode, FINGERPRINT_PATTERN, PHONE_PAIRING_ROOT, MAX_SESSION_EVENTS } from '../../desktop/shared/phone-pairing.mjs';
 
 const LOOPBACK = '127.0.0.1';
 const TEST_LAN_ADDRESS = '192.0.2.10'; // TEST-NET-1: advertised, never dialled.
@@ -126,6 +126,17 @@ async function pair(service, { name = 'Krish phone', platform = 'android' } = {}
   assert.equal(typeof claimed.json.token, 'string');
   return { token: claimed.json.token, requestId: started.json.requestId, secret: started.json.secret, deviceId: claimed.json.device.id, invitation };
 }
+
+test('LAN discovery accepts both IPv4 family shapes and skips unusable adapters', () => {
+  const addresses = lanAddresses({
+    'Wi-Fi': [{ address: '192.168.1.36', family: 'IPv4', internal: false }],
+    Ethernet: [{ address: '10.0.0.5', family: 4, internal: false }],
+    Loopback: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    LinkLocal: [{ address: '169.254.1.2', family: 'IPv4', internal: false }],
+    'Wi-Fi 6': [{ address: 'fe80::1', family: 'IPv6', internal: false }],
+  });
+  assert.deepEqual([...addresses].sort(), ['10.0.0.5', '192.168.1.36']);
+});
 
 test('invitation format, local QR generation and LAN-only address', async t => {
   const context = await makeEngine(t);
@@ -436,4 +447,261 @@ test('phone saved-work details have a small total excerpt budget instead of retu
   assert.equal(response.status, 200);
   assert.ok(Buffer.byteLength(response.text) < 24000, 'a long task remains a phone-sized preview');
   assert.equal(response.json.tasks[0].detailsOmitted, true);
+});
+
+test('sessions list every teammate with running and pending flags', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const extra = engine.createTeammate({ name: 'Research desk' });
+  const { service } = await makePairing(t, { engine, directory });
+  const phone = await pair(service);
+
+  const listed = await call(service, '/sessions', { token: phone.token });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.json.computer, 'ankita-test');
+  const ids = listed.json.sessions.map(item => item.id);
+  for (const teammate of engine.listTeammates()) assert.ok(ids.includes(teammate.id), `lists ${teammate.id}`);
+  assert.ok(ids.includes(extra.id), 'an unassigned teammate is visible too');
+  assert.ok(listed.json.sessions.every(item => item.running === false && item.pendingApprovals === 0));
+
+  const started = await engine.send(extra.id, 'approve this action');
+  const waiting = await waitFor(() => engine.listApprovals().length ? engine.listApprovals() : null);
+  assert.equal(waiting[0].threadId, extra.id);
+  const updated = await call(service, '/sessions', { token: phone.token });
+  const row = updated.json.sessions.find(item => item.id === extra.id);
+  assert.equal(row.running, true);
+  assert.equal(row.pendingApprovals, 1);
+  assert.equal((await call(service, '/sessions', {})).status, 401, 'sessions need the device token');
+  assert.equal((await call(service, '/sessions/not-a-teammate', { token: phone.token })).status, 404);
+  engine.respondApproval(waiting[0].requestId, 'no');
+  await engine.waitForTurn(extra.id).catch(() => {});
+  assert.ok(started.turnId);
+});
+
+test('a session read returns a bounded transcript and pending approvals', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const phone = await pair(service);
+  await engine.send(owner, 'Hello from the desktop');
+  await engine.waitForTurn(owner);
+
+  const read = await call(service, `/sessions/${owner}`, { token: phone.token });
+  assert.equal(read.status, 200);
+  assert.equal(read.json.session.id, owner);
+  assert.equal(read.json.session.running, false);
+  assert.ok(read.json.messages.some(message => message.content === 'Hello from the desktop'));
+  assert.ok(read.json.messages.every(message => ['user', 'assistant'].includes(message.role)));
+  assert.deepEqual(read.json.pending, []);
+  assert.equal(Buffer.byteLength(read.text) < 30000, true);
+  assert.equal((await call(service, `/sessions/${owner}?x=1`, { token: phone.token })).status, 400);
+});
+
+test('watching a desktop-started turn streams tools, approval and completion', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const phone = await pair(service);
+
+  const initial = await call(service, `/sessions/${owner}/events?after=0`, { token: phone.token });
+  assert.equal(initial.status, 200);
+  assert.equal(initial.json.sequence, 0);
+  const started = await engine.send(owner, 'approve this action');
+
+  const seen = [];
+  const waiting = await waitFor(async () => {
+    const poll = await call(service, `/sessions/${owner}/events?after=${seen.at(-1)?.sequence || 0}`, { token: phone.token });
+    assert.equal(poll.status, 200);
+    for (const event of poll.json.events) seen.push(event);
+    return poll.json.pending.length ? { poll, requestId: poll.json.pending[0].requestId } : null;
+  });
+  assert.equal(waiting.poll.json.running, true);
+  assert.equal(waiting.poll.json.turnId, started.turnId);
+  assert.ok(seen.some(event => event.type === 'approval' && event.name === 'write_file'));
+  const sequences = seen.map(event => event.sequence);
+  assert.deepEqual(sequences, [...sequences].sort((a, b) => a - b), 'events arrive in order');
+
+  const answer = await call(service, `/sessions/${owner}/approvals/${waiting.requestId}`, { method: 'POST', token: phone.token, body: { allow: true } });
+  assert.equal(answer.status, 200);
+  const done = await waitFor(async () => {
+    const poll = await call(service, `/sessions/${owner}/events?after=${seen.at(-1)?.sequence || 0}`, { token: phone.token });
+    for (const event of poll.json.events) seen.push(event);
+    return poll.json.events.some(event => event.type === 'done') ? poll.json : null;
+  });
+  assert.equal(done.running, false);
+  assert.ok(seen.some(event => event.type === 'approval-resolved' && event.threadId === owner));
+  assert.ok(seen.some(event => event.type === 'message' && event.detail.includes('approved')));
+  assert.equal(engine.listApprovals().length, 0);
+});
+
+test('the phone can message a teammate it was not assigned to and is refused while busy', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const other = engine.listTeammates().find(item => item.id !== owner).id;
+  const phone = await pair(service);
+
+  const sent = await call(service, `/sessions/${other}/messages`, { method: 'POST', token: phone.token, body: { text: 'Phone message' } });
+  assert.equal(sent.status, 202);
+  assert.equal(typeof sent.json.turnId, 'string');
+  const completed = await waitFor(async () => {
+    const poll = await call(service, `/sessions/${other}/events?after=0`, { token: phone.token });
+    return poll.json.events.some(event => event.type === 'done') ? poll.json : null;
+  });
+  assert.equal(completed.running, false);
+  assert.ok(engine.loadThread(other).some(message => message.content === 'Phone message'));
+
+  const slow = await engine.send(other, 'slow work');
+  const busy = await call(service, `/sessions/${other}/messages`, { method: 'POST', token: phone.token, body: { text: 'Second' } });
+  assert.equal(busy.status, 409);
+  const stopped = await call(service, `/sessions/${other}/stop`, { method: 'POST', token: phone.token });
+  assert.equal(stopped.json.stopped, true);
+  await waitFor(() => !engine.turns.has(other));
+  assert.equal((await call(service, `/sessions/${other}`, { token: phone.token })).json.session.running, false);
+  assert.ok(slow.turnId);
+  assert.equal((await call(service, `/sessions/${other}/messages`, { method: 'POST', token: phone.token, body: { text: '' } })).status, 400);
+});
+
+test('an approval answered twice is accepted once and refused the second time', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const first = await pair(service, { name: 'Krish phone' });
+  const second = await pair(service, { name: 'Tablet' });
+  await engine.send(owner, 'approve this action');
+  const waiting = await waitFor(() => engine.listApprovals().length ? engine.listApprovals() : null);
+  const requestId = waiting[0].requestId;
+  const ok = await call(service, `/sessions/${owner}/approvals/${requestId}`, { method: 'POST', token: first.token, body: { allow: true } });
+  assert.equal(ok.status, 200);
+  const late = await call(service, `/sessions/${owner}/approvals/${requestId}`, { method: 'POST', token: second.token, body: { allow: false } });
+  assert.equal(late.status, 409);
+  await engine.waitForTurn(owner).catch(() => {});
+  assert.equal((await call(service, `/sessions/${owner}/approvals/${'00000000-0000-0000-0000-000000000000'}`, { method: 'POST', token: first.token, body: { allow: true } })).status, 409);
+});
+
+test('session watchers expire, bound their buffer and coexist with legacy runs', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const phone = await pair(service);
+
+  const first = await call(service, `/sessions/${owner}/events?after=0`, { token: phone.token });
+  assert.equal(first.status, 200);
+  const key = `${phone.deviceId}:${owner}`;
+  assert.equal(service.sessionWatchers.size, 1);
+  service.sessionWatchers.get(key).expiresAt = Date.now() - 1;
+  await call(service, '/sessions', { token: phone.token });
+  assert.equal(service.sessionWatchers.size, 0, 'an idle watch is dropped');
+
+  await call(service, `/sessions/${owner}/events?after=0`, { token: phone.token });
+  for (let index = 0; index < 120; index++) { await engine.send(owner, `Turn ${index}`); await engine.waitForTurn(owner); }
+  const overflow = await call(service, `/sessions/${owner}/events?after=0`, { token: phone.token });
+  assert.equal(overflow.status, 200);
+  assert.equal(overflow.json.reset, true);
+  assert.ok(overflow.json.oldestSequence > 1);
+  assert.ok(overflow.json.events.length <= MAX_SESSION_EVENTS);
+
+  const run = await call(service, '/runs', { method: 'POST', token: phone.token, body: { version: 1, prompt: 'Legacy run' } });
+  assert.equal(run.status, 202);
+  await waitFor(async () => (await call(service, `/runs/${run.json.id}`, { token: phone.token })).json.status === 'completed');
+  assert.equal((await call(service, `/sessions/${owner}/events?after=-1`, { token: phone.token })).status, 400);
+  await service.revokeDevice(phone.deviceId);
+  assert.equal(service.sessionWatchers.size, 0, 'revocation drops the phone’s watches');
+});
+
+test('session reads stay within a shared byte budget and keep the newest entries', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const phone = await pair(service);
+  await engine.send(owner, 'seed');
+  await engine.waitForTurn(owner);
+  const agent = engine.agents.get(owner);
+  for (let index = 0; index < 50; index++) agent.messages.push({ role: 'user', content: `NEW-${index}-` + 'x'.repeat(7800) });
+  const read = await call(service, `/sessions/${owner}`, { token: phone.token });
+  assert.equal(read.status, 200);
+  assert.equal(read.json.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(read.json.messages)) <= 262144);
+  assert.ok(read.json.messages.at(-1).content.startsWith('NEW-49-'), 'the newest message survives');
+  assert.ok(read.json.messages.length < 40);
+});
+
+test('per-device limits return 429 with a retry hint', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const phone = await pair(service);
+  for (let index = 0; index < 10; index++) assert.equal((await call(service, `/sessions/${owner}/stop`, { method: 'POST', token: phone.token })).status, 200);
+  const limited = await call(service, `/sessions/${owner}/stop`, { method: 'POST', token: phone.token });
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers['retry-after']) > 0);
+});
+
+test('the activity log records actions without message text and watches can be released', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const phone = await pair(service);
+  await call(service, `/sessions/${owner}/events?after=0`, { token: phone.token });
+  const sent = await call(service, `/sessions/${owner}/messages`, { method: 'POST', token: phone.token, body: { text: 'PRIVATE MESSAGE TEXT' } });
+  assert.equal(sent.status, 202);
+  await waitFor(async () => (await call(service, `/sessions/${owner}/events?after=0`, { token: phone.token })).json.running === false);
+  const snapshot = service.snapshot();
+  assert.equal(snapshot.devices[0].activity.counters.messages, 1);
+  assert.ok(snapshot.activity.some(entry => entry.action === 'message' && entry.sessionId === owner));
+  assert.equal(JSON.stringify(snapshot.activity).includes('PRIVATE MESSAGE TEXT'), false);
+  const released = await call(service, `/sessions/${owner}/events`, { method: 'DELETE', token: phone.token });
+  assert.equal(released.status, 200);
+  assert.equal(released.json.watching, false);
+  assert.equal(service.sessionWatchers.size, 0);
+});
+
+test('push routes register, report and remove a phone token', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const phone = await pair(service);
+  const invalid = await call(service, '/push/register', { method: 'POST', token: phone.token, body: { token: 'bad', scope: 'all' } });
+  assert.equal(invalid.status, 400);
+  const registered = await call(service, '/push/register', { method: 'POST', token: phone.token, body: { token: 'ExponentPushToken[route-fixture]', scope: 'all', platform: 'android' } });
+  assert.equal(registered.status, 201);
+  assert.deepEqual(registered.json, { registered: true, scope: 'all' });
+  assert.equal(registered.text.includes('route-fixture'), false, 'the token is never echoed');
+  assert.deepEqual((await call(service, '/push', { token: phone.token })).json, { registered: true, scope: 'all' });
+  assert.deepEqual((await call(service, '/push/register', { method: 'DELETE', token: phone.token })).json, { removed: true });
+  assert.deepEqual((await call(service, '/push', { token: phone.token })).json, { registered: false, scope: null });
+  assert.equal((await call(service, '/push')).status, 401);
+  assert.equal((await call(service, '/push/register', { method: 'POST', token: phone.token, body: { token: `ExponentPushToken[${'x'.repeat(20_000)}]`, scope: 'all' } })).status, 413, 'oversized bodies are rejected before parsing');
+  await call(service, '/push/register', { method: 'POST', token: phone.token, body: { token: 'ExponentPushToken[again]', scope: 'assigned' } });
+  await service.revokeDevice(phone.deviceId);
+  assert.equal(service.snapshot().push.registered, 0, 'revocation drops the push token');
+});
+
+test('concurrent claims create one device and return the key once', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service } = await makePairing(t, { engine, directory });
+  const invitation = await service.createInvitation();
+  const started = await call(service, '/pair', { method: 'POST', body: { code: invitation.code, deviceName: 'Phone', platform: 'android' } });
+  await service.respondPairing(started.json.requestId, true);
+  const [first, second] = await Promise.all([
+    call(service, `/pair/${started.json.requestId}`, { secret: started.json.secret }),
+    call(service, `/pair/${started.json.requestId}`, { secret: started.json.secret }),
+  ]);
+  assert.deepEqual([first.json.status, second.json.status].sort(), ['claimed', 'claimed']);
+  assert.equal([first.json.token, second.json.token].filter(Boolean).length, 1, 'the device key is returned exactly once');
+  assert.equal(service.snapshot().devices.length, 1);
+});
+
+test('phone activity updates are coalesced for the renderer', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { service, events } = await makePairing(t, { engine, directory });
+  const owner = engine.listTeammates()[0].id;
+  const phone = await pair(service);
+  await new Promise(resolve => setTimeout(resolve, 350));
+  const count = () => events.filter(event => event.type === 'phone-pairing-changed').length;
+  const before = count();
+  await Promise.all([
+    call(service, `/sessions/${owner}/stop`, { method: 'POST', token: phone.token }),
+    call(service, `/sessions/${owner}/stop`, { method: 'POST', token: phone.token }),
+  ]);
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal(count() - before, 1, 'two audits within the window emit one snapshot');
 });

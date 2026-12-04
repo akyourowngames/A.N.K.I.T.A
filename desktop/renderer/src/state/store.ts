@@ -1,4 +1,4 @@
-import type { ChatMessage, EngineEvent, Model, Teammate, Routine } from '../../../shared/wire';
+import type { BackgroundTask, ChatMessage, EngineEvent, Model, Teammate, Routine } from '../../../shared/wire';
 import { COMPACTION_ROW_PREFIX } from '../../../shared/compaction.mjs';
 import type { Compat } from '../../../shared/version.mjs';
 import type { SubagentState } from '../../../shared/subagent-state.mjs';
@@ -19,10 +19,13 @@ export type State = {
   selectedId: string | null;
   threads: Record<string, ChatMessage[]>;
   running: Record<string, boolean>;
+  runningSource: Record<string, 'user' | 'task' | 'routine' | 'voice'>;
   loadedSkills: Record<string, string[]>;
   unread: Record<string, boolean>;
   usage: Record<string, Usage>;
   subagents: SubagentState;
+  // Detached work (background sub-agents and command jobs), keyed by task id.
+  tasks: Record<string, BackgroundTask>;
   approvals: Approval[];
   deviceCode: { user_code: string; verification_uri: string } | null;
   error: string | null;
@@ -36,7 +39,8 @@ export type State = {
 export const initialState: State = {
   jobs: [],
   phase: 'starting', chrome: 'custom', teammates: [], models: [], settings: null,
-  selectedId: null, threads: {}, running: {}, loadedSkills: {}, unread: {}, usage: {}, subagents: {}, approvals: [],
+  selectedId: null, threads: {}, running: {}, runningSource: {}, loadedSkills: {}, unread: {}, usage: {}, subagents: {}, approvals: [],
+  tasks: {},
   deviceCode: null, error: null, compat: null, compatDismissed: false, deliveries: {},
 };
 
@@ -45,6 +49,7 @@ type Action =
   | { type: 'select'; id: string }
   | { type: 'thread-loaded'; id: string; messages: ChatMessage[] }
   | { type: 'teammates-loaded'; teammates: Teammate[] }
+  | { type: 'tasks-loaded'; tasks: BackgroundTask[] }
   | { type: 'approval-dismissed'; requestId: string }
   | { type: 'compat'; compat: Compat }
   | { type: 'compat-dismissed' }
@@ -74,6 +79,7 @@ export function reducer(state: State, action: Action): State {
     unread: { ...state.unread, [action.id]: false },
   };
   if (action.type === 'teammates-loaded') return { ...state, teammates: action.teammates, selectedId: keepSelection(state, action.teammates) };
+  if (action.type === 'tasks-loaded') return { ...state, tasks: Object.fromEntries(action.tasks.map(task => [task.taskId, task])) };
   // The backend transcript is authoritative. Previously a non-empty in-memory
   // thread won, so a reload kept stale turns and old replies appeared to repeat;
   // now the loaded history always replaces what is shown.
@@ -105,6 +111,18 @@ export function reducer(state: State, action: Action): State {
     return { ...state, deliveries: { ...state.deliveries, [event.threadId || '']: [...list, entry] } };
   }
   if (event.type === 'routine-delivery-state') return { ...state, deliveries: { ...state.deliveries, [event.threadId || '']: event.pending || [] } };
+  if (event.type === 'task-started') return { ...state, tasks: { ...state.tasks, [event.taskId]: event } };
+  if (event.type === 'task-end') {
+    const task = { ...(state.tasks[event.taskId] || {}), ...event };
+    const existing = state.threads[event.threadId] || [];
+    const showCard = event.status !== 'cancelled' && !existing.some(message => message.role === 'user' && message.taskId === event.taskId);
+    return {
+      ...state,
+      tasks: { ...state.tasks, [event.taskId]: task },
+      threads: showCard ? { ...state.threads, [event.threadId]: [...existing, { id: `task-${event.taskId}`, role: 'user', content: '', automatic: true, taskId: event.taskId }] } : state.threads,
+    };
+  }
+  if (event.type === 'task-capped' && event.taskId) return { ...state, tasks: { ...state.tasks, [event.taskId]: { ...(state.tasks[event.taskId] || { taskId: event.taskId, threadId: event.threadId }), capped: true } } };
   if (event.type === 'scheduler-error' || event.type === 'scheduler-stopped') return { ...state, error: event.message };
   if (event.type === 'routine-result') {
     const next = patchThread(state, event.threadId, messages => messages.map(message =>
@@ -126,16 +144,22 @@ export function reducer(state: State, action: Action): State {
   if (event.type === 'turn-start') return {
     ...state,
     running: { ...state.running, [event.threadId]: true },
+    runningSource: { ...state.runningSource, [event.threadId]: event.source || 'user' },
     loadedSkills: { ...state.loadedSkills, [event.threadId]: [] },
-    threads: event.source === 'routine' ? state.threads : { ...state.threads, [event.threadId]: [...(state.threads[event.threadId] || []), { id: `user-${event.turnId}`, role: 'user', content: event.text, attachments: event.attachments }] },
+    threads: event.source === 'routine' || event.source === 'task' ? state.threads : { ...state.threads, [event.threadId]: [...(state.threads[event.threadId] || []), { id: `user-${event.turnId}`, role: 'user', content: event.text, attachments: event.attachments }] },
   };
-  if (event.type === 'turn-end') return {
-    ...state,
-    running: { ...state.running, [event.threadId]: false },
-    unread: event.threadId === state.selectedId ? state.unread : { ...state.unread, [event.threadId]: true },
-    approvals: state.approvals.filter(item => item.threadId !== event.threadId ||
-      (item.voiceTaskId ? item.voiceTaskId !== event.turnId : event.source === 'voice')),
-  };
+  if (event.type === 'turn-end') {
+    const runningSource = { ...state.runningSource };
+    delete runningSource[event.threadId];
+    return {
+      ...state,
+      running: { ...state.running, [event.threadId]: false },
+      runningSource,
+      unread: event.threadId === state.selectedId ? state.unread : { ...state.unread, [event.threadId]: true },
+      approvals: state.approvals.filter(item => item.threadId !== event.threadId || Boolean(item.subagentId) ||
+        (item.voiceTaskId ? item.voiceTaskId !== event.turnId : event.source === 'voice')),
+    };
+  }
   if (event.type === 'skills-loaded') return {
     ...state, loadedSkills: { ...state.loadedSkills, [event.threadId]: [...new Set([...(state.loadedSkills[event.threadId] || []), ...event.names])] },
   };

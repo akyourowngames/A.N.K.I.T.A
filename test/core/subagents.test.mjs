@@ -154,14 +154,14 @@ test('transcript retention keeps the newest child runs and never touches teammat
 });
 
 test('delegate_task is discovered only for eligible foreground parents', async () => {
-  const agent = new Agent({ client: {}, config: CONFIG({ tools: true, memoryConsolidation: false }), skillsEnabled: false,
+  const agent = new Agent({ client: {}, config: CONFIG({ tools: true, memoryConsolidation: false, contextWindow: 131072, contextWindowExplicit: true }), skillsEnabled: false,
     workspacePath: SANDBOX, print: () => {}, write: () => {} });
   assert.ok(!agent.currentSpecs().some(spec => spec.function.name === registry.SUBAGENT_TOOL));
   assert.match(agent.messages[0].content, /subagents: delegate_task/);
   await agent.runToolCall({ id: 'discover', type: 'function', function: { name: 'find_tools', arguments: JSON.stringify({ query: 'delegate' }) } });
   assert.ok(agent.currentSpecs().some(spec => spec.function.name === registry.SUBAGENT_TOOL));
 
-  const job = new Agent({ client: {}, config: CONFIG({ tools: true, backgroundJob: true, memoryConsolidation: false }), skillsEnabled: false,
+  const job = new Agent({ client: {}, config: CONFIG({ tools: true, backgroundJob: true, memoryConsolidation: false, contextWindow: 131072, contextWindowExplicit: true }), skillsEnabled: false,
     workspacePath: SANDBOX, print: () => {}, write: () => {} });
   assert.doesNotMatch(job.messages[0].content, /subagents: delegate_task/);
   const backgroundDiscovery = await job.runToolCall({ id: 'discover', type: 'function', function: { name: 'find_tools', arguments: JSON.stringify({ query: 'delegate' }) } });
@@ -443,6 +443,65 @@ test('aborting the parent stops the child and reports a cancellation', async () 
   const output = JSON.parse(await pending);
   assert.equal(output.status, registry.SUBAGENT_STATUS.cancelled);
   assert.match(output.summary, /Cancelled/);
+});
+
+test('a detached background child survives parent abort and still reports completion', async () => {
+  const controller = new AbortController();
+  let release = null;
+  let started = false;
+  const createAgent = () => ({
+    messages: [],
+    ranThisTurn: [],
+    sessionUsage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    async send() {
+      started = true;
+      await new Promise(resolve => { release = resolve; });
+      return 'finished after the parent stopped';
+    },
+    async cancel() { throw new Error('detached children must not be cancelled with the parent'); },
+    executionHost: () => ({ cancel: async () => {} }),
+  });
+  const events = [];
+  const parent = makeParent({ config: CONFIG({ backgroundTasksDetached: true, subagentsBackgroundByDefault: true }), emitSubagentEvent: event => events.push(event) });
+  const runtime = createSubagentRuntime({ parent, createAgent, toolNames: index.names() });
+  const first = JSON.parse(await runtime.run({ subagent_type: 'worker', description: 'slow', prompt: 'slow' }, { callId: 'slow', signal: controller.signal }));
+  await waitFor(() => started);
+  assert.ok(events.some(event => event.type === registry.SUBAGENT_EVENT.queued && event.background === true));
+  assert.ok(events.some(event => event.type === registry.SUBAGENT_EVENT.start && event.background === true));
+  controller.abort();
+  assert.equal(runtime.hasForeground(), false);
+  release();
+  const result = JSON.parse(await runtime.control({ action: 'wait', subagent_id: first.subagentId, wait_ms: registry.SUBAGENT_MAX_WAIT_MS }, {}));
+  assert.equal(result.status, registry.SUBAGENT_STATUS.completed);
+  assert.match(result.result, /finished after the parent stopped/);
+  assert.ok(events.some(event => event.type === registry.SUBAGENT_EVENT.end && event.background === true));
+  assert.equal(runtime.wasDelivered(first.subagentId), false);
+});
+
+test('a detached desktop turn ends without waiting for its background child', async () => {
+  const agent = new Agent({ client: {}, memoryEnabled: false,
+    config: { tools: true, autoApprove: true, historyMessages: 20, historyLines: 20, maxTokens: 1000, backgroundTasksDetached: true } });
+  let waited = false, cancelled = false;
+  agent._subagents = {
+    beginTurn: () => {},
+    run: async args => JSON.stringify({ subagentId: 'child-1', parentCallId: args?.callId ?? 'call-0', subagentType: 'worker', description: 'background', status: 'running' }),
+    hasPending: () => true,
+    hasForeground: () => false,
+    waitForProgress: async () => { waited = true; },
+    takeMessages: () => [],
+    cancelAll: async () => { cancelled = true; },
+    cancelForeground: async () => {},
+  };
+  let round = 0;
+  agent.streamTurn = async () => {
+    round++;
+    return round === 1
+      ? { content: '', toolCalls: [{ id: 'call-0', type: 'function', function: { name: 'delegate_task', arguments: JSON.stringify({ subagent_type: 'worker', description: 'background', prompt: 'work' }) } }] }
+      : { content: 'Finished while the child runs', toolCalls: [] };
+  };
+  assert.equal(await agent.send('start'), 'Finished while the child runs');
+  assert.equal(waited, false, 'a detached turn must not wait for progress');
+  assert.equal(cancelled, false, 'a detached turn must not cancel its child');
 });
 
 test('the parent loop overlaps read-only delegations and barriers write-capable ones', async () => {

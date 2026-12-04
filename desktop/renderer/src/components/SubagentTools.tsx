@@ -34,13 +34,21 @@ function groupState(tools: Tool[]) {
   return { key: 'ok', label: 'Done' };
 }
 
+function toolError(tool: Tool) {
+  if (tool.state === 'ok' || tool.state === 'running') return '';
+  const text = String(tool.result || '').trim();
+  return text ? text.split(/\r?\n/, 1)[0].slice(0, 240) : '';
+}
+
 function ToolRow({ tool }: { tool: Tool }) {
   const hint = subagentToolHint(tool.args);
+  const error = toolError(tool);
   return <li className={`subagent-tool-row ${tool.state}`}>
     <Icon name={stateIcon(tool.state)} size={13} />
     <span>{humanizeTool(tool.name)}</span>
     {hint && <small title={summarizeArgs(tool.args)}>{hint}</small>}
     <em>{SUBAGENT_TOOL_STATE_LABEL[tool.state] || tool.state}</em>
+    {error && <small className="subagent-tool-error" title={String(tool.result || '')}>{error}</small>}
   </li>;
 }
 
@@ -53,6 +61,7 @@ export function SubagentTools({ tools }: { tools: SubagentActivity['tools'] }) {
       const key = group.tools[0].callId;
       const state = groupState(group.tools);
       const expanded = open[key] ?? group.tools.length <= GROUP_OPEN_LIMIT;
+      const failedTool = group.tools.find(tool => toolError(tool));
       return <li key={key} className={`subagent-tool-group ${state.key}`}>
         <button type="button" className="subagent-tool-group-head" aria-expanded={expanded} onClick={() => setOpen(current => ({ ...current, [key]: !expanded }))}>
           <Icon name={stateIcon(state.key)} size={13} />
@@ -61,6 +70,7 @@ export function SubagentTools({ tools }: { tools: SubagentActivity['tools'] }) {
           <em>{state.label}</em>
           <Icon name="chevron" size={12} />
         </button>
+        {failedTool && <small className="subagent-tool-error" title={String(failedTool.result || '')}>{toolError(failedTool)}</small>}
         {expanded && <ol className="subagent-tool-rows">
           {group.tools.map(tool => <ToolRow key={tool.callId} tool={tool} />)}
         </ol>}

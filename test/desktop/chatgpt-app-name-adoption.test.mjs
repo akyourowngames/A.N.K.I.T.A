@@ -94,6 +94,19 @@ test('a dispatched message with no native receipt becomes uncertain instead of t
   assert.equal(runtime.pending.size, 0);
 });
 
+test('a rejected Send reports the fixed companion reason to the worker panel', async () => {
+  const runtime = new ChatGptRuntime({
+    bridge: { view: () => ({ binding, status: BRIDGE_READY_STATUS }) },
+    delivery: { enqueue: async () => {} },
+    store: { get: async () => null, list: async () => [] },
+  });
+  const completion = new Promise((_, reject) => { runtime.pending.set('operation', { id: 'operation', binding, reject }); });
+  await runtime.deliveryEvent({ type: 'rejected', operationId: 'operation', binding, reason: 'control-pending' });
+  const error = await completion.catch(cause => cause);
+  assert.match(error.message, /Send button/i);
+  assert.equal(error.reason, 'control-pending');
+});
+
 test('a missing app tag retries without tags before any Send, but an unconfirmed tag never retries', async t => {
   const { browser } = setup(t);
   browser.mode = 'chrome'; browser.threadId = binding.threadId;

@@ -65,7 +65,12 @@ export function resolvePath(p, ctx = {}) {
   const cwd = path.resolve(ctx.cwd || process.cwd());
   const root = path.resolve(ctx.workspacePath || cwd);
   if (p != null && typeof p !== 'string') throw new Error('File path must be a string.');
+  if (/[\x00-\x1f]/.test(String(p || ''))) throw new Error('Unsafe workspace file path.');
   const target = path.resolve(cwd, p || '.');
+  // Full access is an explicit, confirmed mode: absolute paths outside the
+  // workspace are allowed, but NUL bytes and device names never are.
+  const fullAccess = ctx.permissionMode === 'full' || ctx.config?.permissionMode === 'full';
+  if (fullAccess) return target;
   if (!within(root, cwd) || !within(root, target)) throw new Error('Path is outside the workspace boundary.');
   const relative = path.relative(root, target);
   const parts = relative ? relative.split(path.sep) : [];

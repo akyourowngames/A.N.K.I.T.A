@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ChatMessage } from '../../../shared/wire';
+import type { BackgroundTask, ChatMessage } from '../../../shared/wire';
 import { Icon } from './Icons';
 import { CopyButton } from './CopyButton';
 import { formatDuration, humanizeTool, summarizeArgs } from '../lib/format';
@@ -8,13 +8,18 @@ import { imagePayload, isBrowserLoginCall } from '../lib/activity';
 
 type ToolMessage = Extract<ChatMessage, { role: 'tool' }>;
 
-export function ToolCallCard({ message, threadId, onOpenBrowserPlugins, variant = 'card' }: { message: ToolMessage; threadId: string; onOpenBrowserPlugins?: () => void; variant?: 'card' | 'row' }) {
+export function ToolCallCard({ message, threadId, onOpenBrowserPlugins, task, variant = 'card' }: { message: ToolMessage; threadId: string; onOpenBrowserPlugins?: () => void; task?: BackgroundTask; variant?: 'card' | 'row' }) {
   const [open, setOpen] = useState(variant === 'card' && message.isError);
   const [generatedPreview, setGeneratedPreview] = useState('');
   const [previewError, setPreviewError] = useState('');
   useEffect(() => { if (variant === 'card' && message.isError) setOpen(true); }, [message.isError, variant]);
 
   const running = !message.result && !message.isError;
+  // A yielded command returns a snapshot while its job is still alive; the task
+  // record is the authoritative running state until the job exits.
+  const taskActive = Boolean(task && ['queued', 'running'].includes(task.status));
+  const active = task ? taskActive : running;
+  const taskState = task ? `Background · ${task.status}${task.exit != null ? ` · exit ${task.exit}` : ''}` : '';
   const image = !message.isError ? imagePayload(message.result) : null;
   const localImage = image && image.type !== 'stock_image_results' ? image : null;
   const stock = image?.type === 'stock_image_results' ? image : null;
@@ -59,28 +64,29 @@ export function ToolCallCard({ message, threadId, onOpenBrowserPlugins, variant 
     <div className="tool-card-toolbar"><span className="tool-section-label">Input</span><CopyButton text={input} compact /></div>
     <pre>{input}</pre>
     <div className="tool-card-toolbar"><span className="tool-section-label">Result</span>{message.result && <CopyButton text={message.result} compact />}</div>
-    <pre>{message.result || (running ? 'Waiting for the tool…' : '(no output)')}</pre>
+    <pre>{message.result || (active ? 'Waiting for the tool…' : '(no output)')}</pre>
+    {task && <><div className="tool-card-toolbar"><span className="tool-section-label">Background task</span></div><pre>{taskState}{task.tail ? `\n\n${task.tail.slice(-2000)}` : ''}</pre></>}
     {browserSetupNeeded && onOpenBrowserPlugins && <button type="button" className="tool-browser-setup" onClick={onOpenBrowserPlugins}>Open browser setup <Icon name="arrowRight" size={14} /></button>}
   </div>;
 
-  if (variant === 'row') return <div className={`activity-tool ${message.isError ? 'failed' : ''} ${running ? 'running' : ''}`}>
+  if (variant === 'row') return <div className={`activity-tool ${message.isError ? 'failed' : ''} ${active ? 'running' : ''}`}>
     <button type="button" className="activity-row" onClick={() => setOpen(!open)} aria-expanded={open}>
-      <span className={`activity-glyph ${message.isError ? 'failed' : ''}`}>{running ? <span className="tool-spinner" /> : <Icon name={message.isError ? 'alert' : 'check'} size={13} />}</span>
+      <span className={`activity-glyph ${message.isError ? 'failed' : ''}`}>{active ? <span className="tool-spinner" /> : <Icon name={message.isError ? 'alert' : 'check'} size={13} />}</span>
       <span className="activity-label">{title}</span>
       {hint && <span className="activity-arg" title={hint}>{hint}</span>}
-      {message.isError ? <span className="activity-error">Failed</span> : !running && duration ? <span className="activity-state">{duration}</span> : null}
+      {message.isError ? <span className="activity-error">Failed</span> : !active && (task ? taskState : duration) ? <span className="activity-state">{task ? taskState : duration}</span> : null}
       <span className={`activity-chevron ${open ? 'open' : ''}`}><Icon name="chevron" size={13} /></span>
     </button>
     {previews}
     {open && details}
   </div>;
 
-  return <div className={`tool-card ${message.isError ? 'failed' : ''} ${running ? 'running' : ''}`}>
+  return <div className={`tool-card ${message.isError ? 'failed' : ''} ${active ? 'running' : ''}`}>
     <button type="button" className="tool-card-header" onClick={() => setOpen(!open)} aria-expanded={open}>
-      <span className="tool-glyph">{running ? <span className="tool-spinner" /> : <Icon name={message.isError ? 'alert' : 'check'} size={15} />}</span>
+      <span className="tool-glyph">{active ? <span className="tool-spinner" /> : <Icon name={message.isError ? 'alert' : 'check'} size={15} />}</span>
       <span className="tool-card-title">{title}</span>
       {hint && <span className="tool-card-hint">{hint}</span>}
-      <span className="tool-card-state">{message.isError ? 'Needs attention' : running ? 'Running' : duration || 'Completed'}</span>
+      <span className="tool-card-state">{message.isError ? 'Needs attention' : active ? 'Running in background' : task ? taskState : duration || 'Completed'}</span>
       <span className={`tool-card-chevron ${open ? 'open' : ''}`}><Icon name="chevron" size={16} /></span>
     </button>
     {previews}

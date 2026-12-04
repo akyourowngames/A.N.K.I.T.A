@@ -58,7 +58,7 @@ export const wire = Object.freeze({
   "appMentionsGlobal": "AnkitaAppMentions",
   "maxOperationTextChars": 240000,
   "maxFinalTextChars": 65536,
-  "sendReadyMs": 5000,
+  "sendReadyMs": 20000,
   "sendReadyPollMs": 100,
   "uploadReadyMs": 60000,
   "maxAttachments": 8,

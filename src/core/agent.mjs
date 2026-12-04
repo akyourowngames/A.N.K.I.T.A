@@ -15,6 +15,7 @@ import { isStale } from '../memory/memory-similarity.mjs';
 import { runtimeVoiceSpecs, runtimeVoiceTool, runtimeToolFlag } from './runtime-tools.mjs';
 import { warmRecall } from '../../tools/personal/recall.mjs';
 import { specs, coreSpecs, specsFor, get, isReadOnly, coreNames, names as toolNames, categoryOfTool, CATEGORIES } from "../../tools/index.mjs";
+import { WORKSPACE_TOOLS } from './workspace-tools.mjs';
 import { createSubagentRuntime, withWorkspaceMutation } from './subagents/runtime.mjs';
 import { SUBAGENT_TOOL, SUBAGENT_CONTROL_TOOL, SUBAGENT_INBOX_PREFIX } from './subagents/registry.mjs';
 import { redactText, configuredSecrets } from './redact.mjs';
@@ -322,9 +323,9 @@ export function buildSystemPrompt(config, cwd, project = null, mcpServers = [], 
     ...(mcpServers.some(server => server.id === COMPUTER_MCP_ID) ? [COMPUTER_GUIDANCE, config[COMPUTER_DIRECT_CONFIG] ? 'Connected native desktop controls are already authorized. Execute the requested computer task without asking for per-action approval.' : ''] : []),
     ...(skillLines.length ? ['', ...skillLines] : []),
     "",
-    "You are NOT confined to the working directory. Any absolute path works, and every path a tool " +
-      "prints (including search results outside the working directory) is directly usable in your next " +
-      "call — pass it back verbatim, never re-relativise it.",
+    ...(config.workspaceMissing === true
+      ? ["No workspace folder is selected. You can talk, plan and use memory, but file, command, Git and delegation tools are unavailable until the user chooses a folder. Ask them to choose one; do not probe paths or guess folders."]
+      : [`Your workspace root is ${cwd}. File tools and commands are confined to it; absolute paths outside it are refused — ask the user to switch folders instead of probing outside. Paths a tool prints inside the workspace are usable verbatim in your next call.`]),
     "When a tool fails, diagnose the cause and try again with a corrected path, quoting, or command " +
       "before reporting a problem. One failed attempt is not an answer.",
     "Do not ask the user to confirm things they already asked for, and do not ask permission to run " +
@@ -581,6 +582,11 @@ export class Agent {
     });
   }
 
+  /** Quit or teammate deletion: stop every child, detached or not. */
+  cancelAllSubagents() {
+    return this._subagents?.cancelAll() || Promise.resolve();
+  }
+
   canControlSubagents() {
     return this.canDelegate() || typeof this.toolContext?.subagentControl === 'function';
   }
@@ -650,7 +656,12 @@ export class Agent {
   currentSpecs() {
     if (this._roundSpecs) return this._roundSpecs;
     if (!this.useTools) return [];
-    const { core, optional } = this.specParts();
+    const { core: allCore, optional: allOptional } = this.specParts();
+    // A folderless chat must not advertise tools it cannot run.
+    const workspaceMissing = this.config?.workspaceMissing === true || this.toolContext?.workspaceMissing === true;
+    const workspaceSpec = spec => !(workspaceMissing && WORKSPACE_TOOLS.has(spec.function?.name));
+    const core = workspaceMissing ? allCore.filter(workspaceSpec) : allCore;
+    const optional = workspaceMissing ? allOptional.map(group => ({ ...group, specs: group.specs.filter(workspaceSpec) })).filter(group => group.specs.length) : allOptional;
     let budget = this.toolBudgetBytes();
     // Style is optional; preserve the same callable schemas as the baseline
     // prompt. Reuse this round's schema snapshot rather than discovering twice.
@@ -1471,7 +1482,9 @@ export class Agent {
       throw err;
     }
     finally {
-      if (this._subagents?.hasPending()) await this._subagents.cancelAll();
+      if (this.config?.backgroundTasksDetached) {
+        if (this._subagents?.hasForeground()) await this._subagents.cancelForeground();
+      } else if (this._subagents?.hasPending()) await this._subagents.cancelAll();
     }
     if (this.useTools) warmRecallSafely({ config: this.config });
     if (this.config.memoryConsolidation === false) this.journalComplete = false;
@@ -1481,7 +1494,7 @@ export class Agent {
     // transcript, and maintenance has nothing to log.
     const audit = this.config.projectWorkCapture === false ? null : finishTurnAudit(this.turnAudit, { termination, turnId });
     const projectId = this.turnProjects.size === 1 ? [...this.turnProjects][0] : null;
-    if (this.journal && text !== null && this.config.memoryConsolidation !== false) {
+    if (this.journal && text !== null && !options.automatic && this.config.memoryConsolidation !== false) {
       try { this.lastJournalFile = this.journal({ text, reply, projectId, sessionId: this.sessionId, audit, turnId }); }
       catch (err) { this.journalComplete = false; this.print(`Could not journal this turn: ${err.message}`); }
     }
@@ -1577,12 +1590,12 @@ export class Agent {
     }
   }
 
-  async sendTurn(text, { onDelta, onReasoning, onUsage, onToolCall, onToolResult, onSkillsLoaded, onMessageStart, onMessageEnd, onMessageReset, attachments = null } = {}) {
+  async sendTurn(text, { onDelta, onReasoning, onUsage, onToolCall, onToolResult, onSkillsLoaded, onMessageStart, onMessageEnd, onMessageReset, attachments = null, automatic = false, taskId = null } = {}) {
     this.abort ??= new AbortController();
     this.turnUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, estimated_cost: 0 };
     this.toolLoopUsed = false;
     this.replyModel = null;
-    if (text !== null) this.messages.push({ role: "user", content: buildUserContent(text, attachments) });
+    if (text !== null) this.messages.push({ role: "user", content: buildUserContent(text, attachments), ...(automatic ? { automatic: true, taskId: taskId || null } : {}) });
     // The primary handles chat. Once a turn calls a tool, a configured tool
     // model takes over the loop and the primary writes the final reply; the
     // tool model's own text is intermediate, so it is withheld from the UI.
@@ -1619,7 +1632,8 @@ export class Agent {
         try { onSkillsLoaded?.(includedSkills.map(skill => skill.name)); } catch { /* UI observers must not interrupt a model request. */ }
       }
       onMessageStart?.();
-      const live = !onToolModel && !responsePolicy && !this._subagents?.hasPending(); // Background drafts and unchecked voice drafts stay internal.
+      const hideDraft = this.config?.backgroundTasksDetached ? this._subagents?.hasForeground() : this._subagents?.hasPending();
+      const live = !onToolModel && !responsePolicy && !hideDraft; // Background drafts and unchecked voice drafts stay internal.
       let content, toolCalls;
       let partial = '';
       let result;
@@ -1648,9 +1662,9 @@ export class Agent {
       this.messages.push(assistant);
 
       if (!toolCalls.length) {
-        // A draft cannot finish the parent while delegated background work is
-        // still owed. Wake on a child message or completion and decide again.
-        if (this._subagents?.hasPending()) await this._subagents.waitForProgress(this.abort.signal);
+        // Blocking/CLI runs continue only once background children report.
+        // Desktop detaches them, ends the turn, and is resumed by the engine.
+        if (!this.config?.backgroundTasksDetached && this._subagents?.hasPending()) await this._subagents.waitForProgress(this.abort.signal);
         if (this.receiveSubagentMessages()) {
           this.messages.splice(this.messages.indexOf(assistant), 1);
           continue;

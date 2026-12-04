@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CHATGPT_BROWSER_PROVIDER } from '../shared/chatgpt-browser.mjs';
+import { normalizePermission } from '../shared/permissions.mjs';
 import { VOICE_DEVICE_CHARS, DESKTOP_VOICE_PROVIDERS, DEFAULT_DESKTOP_VOICE_PROVIDER } from '../shared/voice.mjs';
 
 const COMPATIBLE_PROVIDER = 'custom'; // Existing OpenAI-compatible route for a saved provider from a newer build.
@@ -12,7 +13,7 @@ const COMPATIBLE_PROVIDERS = new Set([COMPATIBLE_PROVIDER, MODAL_PROVIDER]);
 const providers = new Set(['copilot', 'groq', 'kilo', COMPATIBLE_PROVIDER, MODAL_PROVIDER, CHATGPT_BROWSER_PROVIDER]);
 const appearances = new Set(['graphite', 'mono', 'slate']);
 const RETIRED_SETTINGS_KEYS = new Set(['usageHeartbeat']); // Remove the old opt-in switch when settings are next saved.
-const keys = new Set(['provider', 'model', 'customApiBase', 'customApiKey', 'groqApiKey', 'kiloApiKey', 'composioApiKey', 'appearance', 'contextWindow', 'maxTokens', 'contextCompaction', 'imageApiBase', 'imageApiKey', 'imageModel', 'unsplashAccessKey', 'pixabayApiKey', 'username', 'timeZone', 'profileSetupDone', 'disabledSkills', 'startAtLogin', 'trayNoticeSeen',
+const keys = new Set(['provider', 'model', 'customApiBase', 'customApiKey', 'groqApiKey', 'kiloApiKey', 'composioApiKey', 'appearance', 'contextWindow', 'maxTokens', 'contextCompaction', 'imageApiBase', 'imageApiKey', 'imageModel', 'unsplashAccessKey', 'pixabayApiKey', 'username', 'timeZone', 'profileSetupDone', 'disabledSkills', 'startAtLogin', 'trayNoticeSeen', 'permissionMode', 'permissionModeConfirmedAt',
   'voiceWakeWord', 'voiceStopWord', 'voiceIdleMs', 'voiceStandbyMs', 'voiceFollowUpMs']);
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 export const VOICE_SETTINGS_KEYS = Object.freeze(['sarvamApiKey', 'basetenApiKey', 'voiceProvider', 'voiceApiBase', 'voiceApiKey', 'voiceModel', 'micDevice', 'voiceOutputDevice']); // Private API keys, the voice planner connection, and discovered audio-device preferences.
@@ -73,6 +74,14 @@ function validatePatch(patch) {
       if (DESKTOP_VOICE_PROVIDERS.includes(value)) clean.voiceProvider = value;
     } else if (key === 'imageApiBase') {
       clean.imageApiBase = normalizeApiBase(value);
+    } else if (key === 'permissionMode') {
+      const mode = normalizePermission(value);
+      if (!mode) throw new Error('Choose a valid permission mode');
+      clean.permissionMode = mode;
+    } else if (key === 'permissionModeConfirmedAt') {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0) throw new Error('Invalid permission confirmation');
+      clean.permissionModeConfirmedAt = Math.floor(n);
     } else if (key === 'contextWindow' || key === 'maxTokens') {
       // 0 (or blank) means "leave it to the default / the model". Any positive
       // value is a token count the user typed; cap it so a typo cannot ask for
@@ -134,6 +143,7 @@ export function applyDesktopSettings(base, saved = {}) {
     if (own(saved, key)) config[key] = saved[key];
   }
   if (own(saved, 'imageApiBase')) config.imageApiBase = saved.imageApiBase || base.imageApiBase || '';
+  if (own(saved, 'permissionMode')) config.permissionMode = saved.permissionMode;
   if (own(saved, 'imageModel')) config.imageModel = saved.imageModel || base.imageModel || 'gpt-image-1';
   if (COMPATIBLE_PROVIDERS.has(config.provider)) {
     if (own(saved, 'customApiBase')) config.apiBase = saved.customApiBase;
@@ -232,6 +242,8 @@ export class DesktopSettingsStore {
       // Reflect the value that actually applies: a saved choice, else the
       // effective config (env override or the app's default-on).
       contextCompaction: own(this.data, 'contextCompaction') ? this.data.contextCompaction === true : config.contextCompaction === true,
+      permissionMode: this.data.permissionMode || 'auto',
+      permissionModeConfirmedAt: this.data.permissionModeConfirmedAt || null,
       voiceWakeWord: own(this.data, 'voiceWakeWord') ? this.data.voiceWakeWord === true : config.voiceWakeWord !== false,
       voiceStopWord: own(this.data, 'voiceStopWord') ? this.data.voiceStopWord === true : config.voiceStopWord !== false,
       voiceIdleMs: own(this.data, 'voiceIdleMs') ? this.data.voiceIdleMs : (config.voiceIdleMs ?? VOICE_IDLE_LIMITS.default),

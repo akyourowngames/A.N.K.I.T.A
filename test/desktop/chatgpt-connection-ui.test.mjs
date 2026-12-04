@@ -104,4 +104,11 @@ test('connection settings keep setup cards compact and provide an actionable mis
   await page.getByRole('button', { name: 'Use this chat', exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.calls.findLast(call => call.action === 'chatgptOpenChat')?.payload), { conversationId: listedChat },
     'a chat from the full sidebar list opens by conversation ID, not just an already-open tab');
+
+  await page.evaluate(() => window.showConnection({ status: 'ready', mode: 'chrome', replying: false, recoverable: [], remoteStop: 'pending',
+    conversationId: '11111111-1111-4111-8111-111111111111',
+    tabs: [{ id: 41, title: 'Current ChatGPT chat', homeTab: false, bound: true, conversationId: '11111111-1111-4111-8111-111111111111' }] }));
+  assert.match(await page.getByText(/Stopped locally/).textContent(), /press Stop there.*keep using ANKITA/i);
+  assert.equal(await page.getByLabel('ChatGPT chat', { exact: true }).isEnabled(), true, 'an unconfirmed local Stop does not freeze chat switching');
+  assert.equal(await page.getByLabel('Teammate', { exact: true }).isEnabled(), true, 'an unconfirmed local Stop does not freeze the provider');
 });

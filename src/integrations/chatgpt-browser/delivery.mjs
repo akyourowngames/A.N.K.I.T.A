@@ -41,9 +41,10 @@ export class BrowserDelivery {
   }
   recover(binding) { return this.store.recover(binding); }
   async canReplaceBinding(binding) {
-    const rows = await this.store.list(binding), stop = await this.store.stopCommand(binding);
-    return !rows.some(row => !row.consumed && ![OPERATION_OUTCOMES.stopped, OPERATION_OUTCOMES.rejected].includes(row.outcome)) &&
-      (!stop || stop.phase === STOP_PHASES.confirmed);
+    const rows = await this.store.list(binding);
+    // A local Stop is enough to let the owner continue. The old remote Stop
+    // remains best-effort; a still-busy ChatGPT composer refuses the next Send.
+    return !rows.some(row => !row.consumed && ![OPERATION_OUTCOMES.stopped, OPERATION_OUTCOMES.rejected].includes(row.outcome));
   }
   async block(binding, reason) {
     for (const row of await this.store.block(binding, reason)) await this.onEvent({ type: 'blocked', operationId: row.id, binding, reason });

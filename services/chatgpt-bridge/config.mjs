@@ -78,7 +78,7 @@ export const APP_MENTIONS_GLOBAL = 'AnkitaAppMentions'; // Passive native app-na
 export const PAGE_ADAPTER_FILES = Object.freeze(['upstream/readers.js', 'upstream/request-origins.js', 'upstream/app-mentions.js', 'upstream/delivery.js']); // Reviewed page code; both owned and external browsers load the same adapters.
 export const MAX_OPERATION_TEXT_CHARS = 240000; // Characters/authored input, matching CoS's bounded delivery contract.
 export const MAX_FINAL_TEXT_CHARS = 64 * 1024; // Characters/public answer, below the observation HTTP byte budget for UTF-8 text.
-export const SEND_READY_MS = 5000; // Milliseconds/native editor/control readiness; shorter than the fresh-page admission window.
+export const SEND_READY_MS = 20000; // Milliseconds/native editor/control readiness; a fresh background worker tab can take much longer to enable Send.
 export const SEND_READY_POLL_MS = 100; // Milliseconds/readiness predicate; repeats observation, never a click or authorization.
 export const UPLOAD_READY_MS = 60 * 1000; // Milliseconds/native upload tile readiness; bounded first-shipment file/image wait.
 
