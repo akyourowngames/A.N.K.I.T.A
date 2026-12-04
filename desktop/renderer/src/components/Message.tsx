@@ -1,7 +1,7 @@
 import { memo, useEffect, useState } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { ChatMessage, Teammate, Routine } from '../../../shared/wire';
+import type { ChatMessage, Teammate, Routine, BackgroundTask } from '../../../shared/wire';
 import { COMPACTION_LABEL } from '../../../shared/compaction.mjs';
 import type { SubagentActivity } from '../../../shared/subagent-state.mjs';
 import { activityFromReceipt } from '../../../shared/subagent-state.mjs';
@@ -11,6 +11,8 @@ import { SubagentCard } from './SubagentCard';
 import { ThinkingPanel } from './ThinkingPanel';
 import { CopyButton } from './CopyButton';
 import { Icon } from './Icons';
+import { isTaskNotice } from '../../../shared/background-task.mjs';
+import { TaskCompletionCard } from './TaskCompletionCard';
 import { JobCard } from './JobCard';
 import { ScheduledTaskCard } from './ScheduledTaskCard';
 import { TeammateAvatar } from './TeammateAvatar';
@@ -72,7 +74,7 @@ function WorkspaceImage({ src, alt, threadId }: { src?: string; alt?: string; th
   return <img src={defaultUrlTransform(src)} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
 }
 
-export function Message({ message, teammate, threadId, streaming, onOpenBrowserPlugins, jobs, onEditJob, subagents, onOpenSubagent, hideSubagents = false }: { message: ChatMessage; teammate: Teammate; threadId: string; streaming: boolean; onOpenBrowserPlugins?: () => void; jobs?: Routine[]; onEditJob?: (id: string) => void; subagents?: Record<string, SubagentActivity>; onOpenSubagent?: (key: string) => void; hideSubagents?: boolean }) {
+export function Message({ message, teammate, threadId, streaming, onOpenBrowserPlugins, jobs, onEditJob, subagents, onOpenSubagent, hideSubagents = false, tasks = [] }: { message: ChatMessage; teammate: Teammate; threadId: string; streaming: boolean; onOpenBrowserPlugins?: () => void; jobs?: Routine[]; onEditJob?: (id: string) => void; subagents?: Record<string, SubagentActivity>; onOpenSubagent?: (key: string) => void; hideSubagents?: boolean; tasks?: BackgroundTask[] }) {
   if (message.role === 'tool') {
     if (message.name === 'delegate_task') {
       // The side panel already owns the live run; the inline card returns as
@@ -87,7 +89,7 @@ export function Message({ message, teammate, threadId, streaming, onOpenBrowserP
     if (message.name === 'schedule' && !message.isError && onEditJob) {
       try { const receipt = JSON.parse(message.result); if (receipt.job?.id && receipt.job?.name) { const current = jobs?.find(job => job.id === receipt.job.id); return <ScheduledTaskCard job={current || receipt.job} removed={!current && receipt.action === 'remove'} onOpen={onEditJob} />; } } catch {}
     }
-    return message.hidden ? null : <ToolCallCard message={message} threadId={threadId} onOpenBrowserPlugins={onOpenBrowserPlugins} />;
+    return message.hidden ? null : <ToolCallCard message={message} threadId={threadId} onOpenBrowserPlugins={onOpenBrowserPlugins} task={tasks.find(task => task.parentCallId === message.callId)} />;
   }
   if (message.compacted) return <div className="message compacted-message">
     <div className="compacted-card" role="status" aria-live="polite">
@@ -95,12 +97,20 @@ export function Message({ message, teammate, threadId, streaming, onOpenBrowserP
       <div className="compacted-body">{message.content}</div>
     </div>
   </div>;
-  if (message.role === 'user') return <div className="message user-message">
-    <div className="user-bubble">
-      {message.attachments?.length ? <div className="user-attachments">{message.attachments.map((file, index) => <span className="user-attachment" key={`${file.name}-${index}`}><Icon name="file" size={13} />{file.name}</span>)}</div> : null}
-      {message.content}
-    </div>
-  </div>;
+  if (message.role === 'user') {
+    // Automatic completion notices are stored as user-role messages for the
+    // model, but they are evidence, not something the user typed.
+    if (message.automatic === true || isTaskNotice(message.content)) {
+      const task = message.taskId ? tasks.find(item => item.taskId === message.taskId) : undefined;
+      return <TaskCompletionCard task={task} legacy={!task} />;
+    }
+    return <div className="message user-message">
+      <div className="user-bubble">
+        {message.attachments?.length ? <div className="user-attachments">{message.attachments.map((file, index) => <span className="user-attachment" key={`${file.name}-${index}`}><Icon name="file" size={13} />{file.name}</span>)}</div> : null}
+        {message.content}
+      </div>
+    </div>;
+  }
   return <AssistantMessage message={message} teammate={teammate} threadId={threadId} streaming={streaming} />;
 }
 

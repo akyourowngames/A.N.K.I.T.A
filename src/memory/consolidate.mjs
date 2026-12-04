@@ -31,10 +31,15 @@ function readIndex(file) {
   } catch (err) { if (err.code !== 'ENOENT') throw err; return { version: 1, entries: [] }; }
 }
 
+import { isTaskNotice } from '../../desktop/shared/background-task.mjs';
+
 function chunks(messages, cap) {
   const result = [];
   let current = [], size = 0;
   for (const message of messages) {
+    // Automatic background notices are evidence, not something the user said;
+    // they must never become durable memory.
+    if (message?.automatic === true || isTaskNotice(message?.content)) continue;
     if (!['user', 'assistant'].includes(message?.role) || typeof message.content !== 'string') continue;
     for (let offset = 0; offset < message.content.length; offset += cap) {
       const content = message.content.slice(offset, offset + cap);
@@ -258,3 +263,6 @@ export class MemoryConsolidator {
     }
   }
 }
+
+// Exposed for regression tests: memory extraction must ignore automatic notices.
+export { chunks };

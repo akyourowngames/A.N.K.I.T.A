@@ -96,6 +96,8 @@ export function approval(args, ctx = {}) {
 
 export async function run(args, ctx = {}) {
   const argv = argvFor(args);
+  const escaped = argv.find(value => ['-C', '--git-dir', '--work-tree'].includes(value));
+  if (escaped) throw new Error(`git ${escaped} is not allowed inside a workspace; run git in the workspace folder instead.`);
   const result = await execute("git", argv, {
     cwd: ctx.cwd || process.cwd(), signal: ctx.signal,
     timeout_ms: integer(args.timeout_ms, 30000, 1, 600000),

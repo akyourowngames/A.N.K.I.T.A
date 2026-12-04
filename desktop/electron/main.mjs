@@ -19,6 +19,7 @@ import { shutdownFileToolWorkers } from '../../src/tooling/tool-worker.mjs';
 import { CompanionCapture } from './companion-capture.mjs';
 import { PhonePairing } from './phone-pairing.mjs';
 import { PHONE_PAIRING_ACTIONS, PAIRING_CONFIG_FILE, PAIRING_DEVICES_FILE } from '../shared/phone-pairing.mjs';
+import { BACKGROUND_TASK_ACTIONS } from '../shared/background-task.mjs';
 import { runCaptureAction } from './capture-actions.mjs';
 import { CAPTURE_ACTIONS, CAPTURE_EVENT } from '../browser-helper/protocol.mjs';
 import { CONTROL_ACTIONS } from '../browser-helper/control-protocol.mjs';
@@ -565,6 +566,11 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
       const result = await dialog.showOpenDialog(window, { properties: ['openDirectory'] });
       return result.canceled ? null : result.filePaths[0] || null;
     }
+    case 'chooseWorkspaceFolder': {
+      const result = await dialog.showOpenDialog(window, { title: 'Choose a folder for this chat', properties: ['openDirectory'] });
+      if (result.canceled || !result.filePaths[0]) return null;
+      return current.createProjectFromFolder(payload?.threadId, result.filePaths[0]);
+    }
     case 'createProject': return current.createProject(payload);
     case 'updateProject': return current.updateProject(payload.id, payload.patch);
     case 'assignProject': return current.assignProject(payload.id, payload.projectId);
@@ -593,6 +599,8 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     case 'send': return current.send(payload.id, payload.text, payload.attachments, { surface: payload.surface });
     case 'renderPdfPages': return renderPdfPages(payload?.data);
     case 'cancel': return current.cancel(payload.id);
+    case BACKGROUND_TASK_ACTIONS.list: return current.backgroundTasksList(payload?.threadId);
+    case BACKGROUND_TASK_ACTIONS.stop: return current.backgroundTaskStop(payload?.taskId);
     case 'respondApproval': return current.respondApproval(payload.requestId, payload.answer);
     case 'approvalList': return current.listApprovals();
     case 'secureStoreList': return { available: await current.secureStore.available(), records: await current.secureStore.list() };

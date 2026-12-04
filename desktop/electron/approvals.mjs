@@ -48,9 +48,9 @@ export class ApprovalRegistry {
       }));
   }
 
-  cancelThread(threadId) {
+  cancelThread(threadId, keep = () => false) {
     for (const [id, entry] of this.pending) {
-      if (entry.threadId !== threadId || entry.routineId || entry.voiceTaskId) continue;
+      if (entry.threadId !== threadId || entry.routineId || entry.voiceTaskId || keep(entry)) continue;
       this.respond(id, 'no');
     }
   }

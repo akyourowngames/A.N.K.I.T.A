@@ -73,7 +73,7 @@ export function SubagentPanel({ activities, focus, visible, onFocus, onClose, on
           <span>Depth {activity.depth}</span>
           {activity.tools.length > 0 && <span>{activity.tools.length} tool {activity.tools.length === 1 ? 'call' : 'calls'}</span>}
         </span>
-        {running && onStop && <button type="button" className="subagent-panel-stop" onClick={onStop} title="Stop the parent turn and its sub-agents"><Icon name="stop" size={12} />Stop</button>}
+        {running && onStop && <button type="button" className="subagent-panel-stop" onClick={onStop} title="Stop the parent turn; background tasks keep running"><Icon name="stop" size={12} />Stop turn</button>}
       </div>
       {ordered.length > 1 && <div className="subagent-panel-switcher" role="tablist" aria-label="Sub-agents">
         {ordered.map(([key, item]) => <button key={key} type="button" role="tab" aria-selected={key === focus} className={`${key === focus ? 'active' : ''} ${subagentTone(item.status)}`} onClick={() => onFocus(key)} title={`${subagentTypeLabel(item.subagentType)} · ${item.description}`}>

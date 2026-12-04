@@ -53,7 +53,7 @@ export async function run(args, ctx = {}) {
   }
   catch (err) { return `Error: failed to spawn: ${err.message}`; }
   const job = { id, command: args.command, cwd, child, out: new JobOutput(clamp(args.max_output_bytes, 65536, 1024, 4 * 1024 * 1024)),
-    startedAt: Date.now(), done: false, stopped: false, code: null, readOffset: 0, background: !!args.background };
+    startedAt: Date.now(), done: false, stopped: false, code: null, readOffset: 0, background: !!args.background, callId: ctx.callId ?? null };
   jobs.set(id, job);
   child.stdout.on('data', d => job.out.append(d)); child.stderr.on('data', d => job.out.append(d));
   child.stdin.on('error', () => {});
@@ -83,15 +83,22 @@ export async function run(args, ctx = {}) {
     if (!(args.keep_stdin_open ?? !!args.background)) child.stdin.end();
   }
   const onAbort = requestStop;
-  ctx.signal?.addEventListener('abort', onAbort, { once: true });
+  const detached = ctx.config?.backgroundTasksDetached === true;
+  // Desktop-detached turns hand live processes to the engine; blocking
+  // surfaces still cancel the command with the turn.
+  if (!detached) ctx.signal?.addEventListener('abort', onAbort, { once: true });
   if (args.background) notifyJob(ctx, 'started', job);
   else await waitForExit(job, clamp(args.yield_ms, 1000, 0, 10000), ctx.signal);
-  ctx.signal?.removeEventListener('abort', onAbort);
-  if (ctx.signal?.aborted) return `Command cancelled by user.\n${jobSummary(job)}`;
+  if (!detached) ctx.signal?.removeEventListener('abort', onAbort);
+  if (ctx.signal?.aborted) {
+    if (job.done) return `Command cancelled by user.\n${jobSummary(job)}`;
+    if (!job.background) { job.background = true; notifyJob(ctx, 'started', job); }
+    return `${jobSummary(job)}\n${JSON.stringify(jobSnapshot(job))}\nThe turn was stopped; the command keeps running in the background. End your turn and you will be notified when it finishes.`;
+  }
   if (job.done) {
     job.readOffset = job.out.total;
     return `exit code: ${job.code ?? -1}\n${jobSummary(job)}\n${job.error || job.out.toString() || '(no output)'}`;
   }
   if (!job.background) { job.background = true; notifyJob(ctx, 'started', job); }
-  return `${jobSummary(job)}\n${JSON.stringify(jobSnapshot(job))}\nUse job_status/job_input/job_wait/job_stop. Continue other work; do not wait for servers to exit.`;
+  return `${jobSummary(job)}\n${JSON.stringify(jobSnapshot(job))}\nYou will be notified when this finishes; do not wait. Use job_status only if you need intermediate output.`;
 }

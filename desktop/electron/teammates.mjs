@@ -5,8 +5,8 @@ import { writeTextFile } from '../../tools/shared/_shared.mjs';
 import { redactValue } from '../../src/security/secret-scrubber.mjs';
 
 const defaults = () => ({ version: 1, teammates: [
-  { id: 'chief', name: 'Chief', color: '#b9a27c', emoji: '✦', persona: 'Coordinate the work. Be clear, decisive, and thoughtful.', projectId: null, model: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastMessage: '', lastMessageAt: null },
-  { id: 'new-agent', name: 'New agent', color: '#8eb8ad', emoji: '◌', persona: '', projectId: null, model: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastMessage: '', lastMessageAt: null },
+  { id: 'chief', name: 'Chief', color: '#b9a27c', emoji: '✦', persona: 'Coordinate the work. Be clear, decisive, and thoughtful.', projectId: null, model: null, permissionMode: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastMessage: '', lastMessageAt: null },
+  { id: 'new-agent', name: 'New agent', color: '#8eb8ad', emoji: '◌', persona: '', projectId: null, model: null, permissionMode: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastMessage: '', lastMessageAt: null },
 ] });
 
 function cleanName(value) {
@@ -56,7 +56,7 @@ export class TeammateStore {
       id: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'teammate'}-${randomUUID().slice(0, 8)}`,
       name, color: cleanColor(input.color), emoji: String(input.emoji || '✦').slice(0, 4),
       persona: String(input.persona || '').slice(0, 4000), projectId: input.projectId || null,
-      model: input.model || null, createdAt: now, updatedAt: now, lastMessage: '', lastMessageAt: null,
+      model: input.model || null, permissionMode: null, createdAt: now, updatedAt: now, lastMessage: '', lastMessageAt: null,
     };
     this.data.teammates.push(teammate);
     this.save();
@@ -73,6 +73,7 @@ export class TeammateStore {
     if (patch.persona !== undefined) item.persona = String(patch.persona).slice(0, 4000);
     if (patch.projectId !== undefined) item.projectId = patch.projectId || null;
     if (patch.model !== undefined) item.model = patch.model || null;
+    if (patch.permissionMode !== undefined) item.permissionMode = patch.permissionMode || null;
     item.updatedAt = new Date().toISOString();
     this.save();
     return item;

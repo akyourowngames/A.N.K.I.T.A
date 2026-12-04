@@ -102,3 +102,57 @@
    short line per item.
 4. **Say if it is a real bug.** When the work is only a tidy-up or a missing test,
    say so plainly so the user can decide whether it is worth doing.
+
+## 6. Product Surfaces Must Look Finished — Always
+
+1. **No raw internals in the UI.** Never render JSON payloads, internal policy
+   text, stack traces, error objects, or debug markers in a user-visible card,
+   notice, tooltip, or menu. Parse the data and render the fields a person needs.
+2. **Use a real component, not a pre block.** Status, kind, timing, exit code,
+   output and errors each get their own line, pill, or collapsible section,
+   reusing the existing design tokens and components.
+3. **Design every state.** Running, queued, completed, failed, cancelled and
+   waiting-for-user states must each look deliberate. Empty, loading and error
+   states are part of the feature, not an afterthought.
+4. **See it before calling it done.** For any UI change, run the app and inspect
+   the real screen (or a Playwright screenshot at 320/390/1280). Typecheck is not
+   visual verification.
+5. **No surprise takeover.** Automatic work announces itself with a calm card
+   before it starts acting; the composer stays usable and queued input is kept,
+   not discarded.
+
+## 7. Workspace Contract — Always
+
+1. **Resolve a workspace first.** File, command, Git and delegation tools require
+   a chosen folder. Never fall back silently to an app scratch directory for an
+   interactive chat.
+2. **Tell the model the root.** The prompt states the workspace path and that
+   outside paths are refused. The model asks the user to choose or switch a
+   folder instead of probing paths.
+3. **Surface the real error.** Tool failures must show their actual message (the
+   model and the user both need it); never collapse every failure to "Failed".
+4. **Outside access is explicit.** Only the Full access mode may read or write
+   outside the workspace, and only after a confirmation with an audit trail.
+
+## 8. Permission Modes Are First-Class
+
+1. **Ask / Auto (workspace) / Full access** are persisted settings with a visible
+   per-chat switch, not an in-memory boolean.
+2. **Auto still asks** for destructive file operations, outside paths, device,
+   browser and network actions. Full access is opt-in, confirmed and clearly
+   marked in the header.
+3. **Work that outlives the chat never silently gets Full.** Background children,
+   phone sessions and channels are capped at Auto/Ask and the mode is recorded.
+4. **One source of truth** for the mode matrix; do not duplicate approval logic
+   per tool.
+
+## 9. Detached Work Lifetime — Always
+
+1. **Never inherit a turn-scoped checkpoint.** Work that can outlive its turn
+   must not depend on a task record that is finished when the turn ends; its
+   evidence is its transcript and streamed events.
+2. **Test the lifetime boundary.** A regression test must run a detached tool
+   after the parent turn and parent task have ended.
+3. **Quit and deletion stop everything.** Detached children and command trees
+   are cancelled on quit or teammate deletion; boot marks leftovers interrupted.
+
