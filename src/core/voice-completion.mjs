@@ -5,8 +5,10 @@ export const VOICE_RESULT_CHECK = 'Voice result evidence check.'; // Protocol ma
 const VERDICTS = new Set(['ANSWER', 'COMPLETE', 'CONTINUE', 'BLOCKED']); // Model decisions, never user phrase matching.
 const NON_WORK_TOOLS = new Set(['find_tools', 'write_todos', 'recall']); // Discovery/bookkeeping cannot establish an effect; actual private controls can satisfy their own request.
 const MAX_CORRECTIONS = 1; // In-turn corrections: keep earlier actions and never restart the worker.
-const CHECK_TIMEOUT_MS = 8000; // Milliseconds: final speech must not wait indefinitely on the evidence check.
-const CHECK_TOKENS = 1024; // Output tokens including mandatory model reasoning, not a structured-output API mode.
+const CHECK_TIMEOUT_MS = 20000; // Milliseconds: first attempt. Reasoning-backed planners routinely need more than 8 seconds under load.
+const CHECK_RETRY_TIMEOUT_MS = 10000; // Milliseconds: one retry with a shorter budget, so final speech stays bounded.
+const CHECK_RETRY_DELAY_MS = 750; // Milliseconds: a short pause before retrying, friendly to rate-limit windows.
+const CHECK_TOKENS = 2048; // Output tokens including mandatory model reasoning, not a structured-output API mode.
 const MAX_RECEIPTS = 16; // Recent tool results: bound the extra request independently of full conversation history.
 const MAX_FIELD_CHARS = 3000; // Characters per observed result, request or candidate field; never an unbounded artifact.
 const MAX_CONTEXT_MESSAGES = 6; // Completed conversation messages for references such as saving earlier findings.
@@ -64,9 +66,11 @@ export function createVoiceCompletion({ transcript, history = [], controlOnly = 
         while (Buffer.byteLength(JSON.stringify(data)) > MAX_CHECK_INPUT_BYTES && data.context.length) { data.context.shift(); data.contextOmitted++; }
         while (Buffer.byteLength(JSON.stringify(data)) > MAX_CHECK_INPUT_BYTES && data.receipts.length) { data.receipts.shift(); data.receiptsOmitted++; }
         if (Buffer.byteLength(JSON.stringify(data)) > MAX_CHECK_INPUT_BYTES) throw failure(CHECK_UNAVAILABLE);
-        const checkSignal = AbortSignal.any([signal, AbortSignal.timeout(CHECK_TIMEOUT_MS)].filter(Boolean));
-        let verdict;
-        try {
+        // One transport retry: a timeout, 429 or network blip must not turn
+        // confirmed work into a spoken failure. A malformed verdict still fails
+        // closed immediately, because retrying would only muffle a bad answer.
+        const requestVerdict = async timeoutMs => {
+          const checkSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean));
           await abortable(Promise.resolve().then(() => { checkSignal.throwIfAborted(); return client.ensureToken?.(); }), checkSignal);
           checkSignal.throwIfAborted();
           const body = { ...client.requestDefaults, model, stream: false, max_tokens: Math.max(client.minMaxTokens || 0, CHECK_TOKENS),
@@ -79,16 +83,29 @@ export function createVoiceCompletion({ transcript, history = [], controlOnly = 
             signal: checkSignal,
             body: JSON.stringify(body),
           });
-          if (!response.ok) { await response.body?.cancel(); throw failure(CHECK_UNAVAILABLE); }
+          if (!response.ok) { await response.body?.cancel(); throw new Error(`voice result check HTTP ${response.status}`); }
           const result = await response.json();
           metrics.durationMs = Math.round(performance.now() - requestStarted);
           onUsage?.(result.usage);
-          verdict = result.choices?.[0]?.finish_reason === 'length' ? null : result.choices?.[0]?.message?.content?.trim();
-          if (!VERDICTS.has(verdict)) throw failure(CHECK_UNAVAILABLE);
-        } catch {
+          const candidate = result.choices?.[0]?.finish_reason === 'length' ? '' : result.choices?.[0]?.message?.content?.trim();
+          if (!VERDICTS.has(candidate)) throw failure(CHECK_UNAVAILABLE);
+          return candidate;
+        };
+        let verdict;
+        for (let attempt = 0; attempt < 2 && !verdict; attempt++) {
+          if (attempt) {
+            const pause = new Promise(resolve => setTimeout(resolve, CHECK_RETRY_DELAY_MS));
+            await (signal ? abortable(pause, signal) : pause);
+          }
           signal?.throwIfAborted();
-          throw failure(CHECK_UNAVAILABLE);
+          try {
+            verdict = await requestVerdict(attempt ? CHECK_RETRY_TIMEOUT_MS : CHECK_TIMEOUT_MS);
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (error.code === INCOMPLETE_CODE) throw error; // Malformed verdict: never retried.
+          }
         }
+        if (!verdict) throw failure(CHECK_UNAVAILABLE);
         signal?.throwIfAborted();
         if (verdict === 'COMPLETE' && ![...receipts.values()].some(receipt => receipt.ok && !NON_WORK_TOOLS.has(receipt.tool))) verdict = 'CONTINUE';
         if (verdict === 'BLOCKED' && !controlOnly && ![...receipts.values()].some(receipt => receipt.finished)) verdict = 'CONTINUE';

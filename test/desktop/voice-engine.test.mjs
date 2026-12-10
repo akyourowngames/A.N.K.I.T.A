@@ -177,8 +177,10 @@ test('an OpenAI-compatible voice service saves privately and reaches the runtime
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-brain-settings-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new DesktopSettingsStore(path.join(directory, 'settings.json'));
-  assert.equal(store.publicView({}).voiceProvider, 'baseten', 'Baseten is the desktop default');
+  assert.equal(store.publicView({}).voiceProvider, 'default', 'the default chat provider is the out-of-box planner');
   assert.equal(store.publicView({ voiceProvider: 'modal' }).voiceProvider, 'modal', 'an env-only choice is reported honestly');
+  store.update({ voiceProvider: 'baseten' });
+  assert.equal(store.publicView({}).voiceProvider, 'baseten', 'the dedicated Baseten planner is still selectable');
   store.update({ voiceProvider: 'custom', voiceApiBase: 'https://voice.example/v1/', voiceModel: 'voice-model', voiceApiKey: 'voice-secret' });
   const view = store.publicView({});
   assert.equal(view.voiceProvider, 'custom');
@@ -192,7 +194,7 @@ test('an OpenAI-compatible voice service saves privately and reaches the runtime
   assert.equal(config.voiceApiKey, 'voice-secret');
   assert.equal(config.voiceModel, 'voice-model');
   fs.writeFileSync(store.file, JSON.stringify({ version: 1, settings: { voiceProvider: 'future-service' } }));
-  assert.equal(new DesktopSettingsStore(store.file).load().publicView({}).voiceProvider, 'baseten', 'an unknown saved provider is dropped instead of locking Settings');
+  assert.equal(new DesktopSettingsStore(store.file).load().publicView({}).voiceProvider, 'default', 'an unknown saved provider is dropped instead of locking Settings');
   assert.throws(() => store.preview({ voiceApiBase: 'not a url' }), /provider URL/);
 });
 

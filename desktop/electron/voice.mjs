@@ -15,7 +15,7 @@ import { VoiceSpeechQueue } from '../../src/automation/voice-speech-queue.mjs';
 import { emptyVoiceState, voiceStatePatch, voiceCommand, voiceLocalControl, VOICE_SPEECH_ACTIONS, VOICE_LOCAL_ACTIONS, VOICE_SPEECH_ERRORS, VOICE_EVENT, VOICE_METER_INTERVAL_MS, VOICE_BARGE_GUARD_MS, VOICE_POLL_MS, VOICE_CAPTION_CHARS, VOICE_ERROR_CHARS, VOICE_UPDATE_CHARS, VOICE_API_REQUIRED_MESSAGE, VOICE_PUBLIC_STEPS, DEFAULT_DESKTOP_VOICE_PROVIDER } from '../shared/voice.mjs';
 import { CHATGPT_BROWSER_PROVIDER } from '../shared/chatgpt-browser.mjs';
 
-const DESKTOP_VOICE_PROVIDER = DEFAULT_DESKTOP_VOICE_PROVIDER; // Desktop voice uses the Meta planner without changing typed-chat settings.
+const DESKTOP_VOICE_PROVIDER = DEFAULT_DESKTOP_VOICE_PROVIDER; // Desktop voice follows the default chat provider unless a dedicated voice service is chosen.
 const DESKTOP_SPEECH_PROVIDER = 'sarvam'; // Both speech directions use the configured Sarvam credentials.
 const WAV_EXTENSION = 'wav'; // Existing channel helper expects an extension without a dot.
 const MILLISECONDS_PER_SECOND = 1000;

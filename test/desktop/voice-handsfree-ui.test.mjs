@@ -99,7 +99,9 @@ test('saved off values render off and an untouched panel writes nothing', async 
 
 test('the request service can switch to an OpenAI-compatible endpoint and saves it privately', async t => {
   const { page, errors } = await openPreview(t);
-  assert.equal(await page.locator('#voice-brain-provider').inputValue(), 'baseten', 'Baseten is the default planner');
+  assert.equal(await page.locator('#voice-brain-provider').inputValue(), 'default', 'the default provider is the out-of-box planner');
+  assert.equal(await page.locator('#voice-baseten').count(), 0, 'the default choice asks for no extra key');
+  await page.locator('#voice-brain-provider').selectOption('baseten');
   assert.equal(await page.locator('#voice-baseten').isVisible(), true, 'the Baseten key field follows its provider');
   await page.locator('#voice-brain-provider').selectOption('custom');
   assert.equal(await page.locator('#voice-baseten').count(), 0, 'unrelated credentials leave the screen');
@@ -120,5 +122,17 @@ test('an OpenAI-compatible service will not save without a URL and model', async
   await page.getByRole('button', { name: 'Save voice settings' }).click();
   await page.getByText('Enter the service URL and model', { exact: false }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.savedPatches), []);
+  assert.deepEqual(errors, []);
+});
+
+test('switching back to the default provider saves that choice without a key', async t => {
+  const { page, errors } = await openPreview(t, { ...PREFERENCES, voiceProvider: 'baseten' });
+  assert.equal(await page.locator('#voice-baseten').isVisible(), true);
+  await page.locator('#voice-brain-provider').selectOption('default');
+  assert.equal(await page.locator('#voice-baseten').count(), 0);
+  assert.match(await page.locator('#voice-brain-provider').locator('..').innerText(), /Settings → Providers/);
+  await page.getByRole('button', { name: 'Save voice settings' }).click();
+  await page.getByText('Voice settings saved.').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.savedPatches), [{ voiceProvider: 'default' }]);
   assert.deepEqual(errors, []);
 });
