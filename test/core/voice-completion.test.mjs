@@ -13,14 +13,20 @@ import { createVoiceCompletion } from '../../src/core/voice-completion.mjs';
 
 const call = (id, name, args) => ({ content: '', tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 
-async function fixture(t, reply, { approve = true, review = () => 'COMPLETE', config = {}, browserManager } = {}) {
+async function fixture(t, reply, { approve = true, review = () => 'COMPLETE', config = {}, browserManager, checkFailures = 0 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-completion-'));
   const bodies = [], checks = [], streamed = [], started = [], workers = [];
+  const stats = { checkRequests: 0 };
+  let failuresLeft = checkFailures;
   const server = http.createServer(async (request, response) => {
     let raw = ''; for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     let message;
-    if (isVoiceCheck(body)) { const data = JSON.parse(body.messages[1].content); checks.push(data); message = checkMessage(await review(data, checks.length)); }
+    if (isVoiceCheck(body)) {
+      stats.checkRequests++;
+      if (failuresLeft > 0) { failuresLeft--; response.statusCode = 503; response.end('{"error":"busy"}'); return; }
+      const data = JSON.parse(body.messages[1].content); checks.push(data); message = checkMessage(await review(data, checks.length));
+    }
     else { bodies.push(body); message = await reply(body, bodies.length); }
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify({ usage: { prompt_tokens: 3, completion_tokens: 1 }, choices: [{ message, finish_reason: message.tool_calls?.length ? 'tool_calls' : 'stop' }] }));
@@ -34,7 +40,7 @@ async function fixture(t, reply, { approve = true, review = () => 'COMPLETE', co
       callbacks: { onDelta: text => streamed.push(text) }, toolContext: { onToolStart: step => started.push(step.name) } }),
   });
   t.after(async () => { await jobs.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); fs.rmSync(root, { recursive: true, force: true }); });
-  return { root, parent, bodies, checks, streamed, started, workers, async run(transcript) {
+  return { root, parent, bodies, checks, streamed, started, workers, stats, async run(transcript) {
     const job = await jobs.submit({ ownerId: parent.sessionId, transcript, context: captureVoiceContext(parent) });
     return (await jobs.waitFor(job.id, { ownerId: parent.sessionId })).task;
   } };
@@ -125,6 +131,24 @@ test('a malformed or empty result check fails closed without exposing the draft'
   const task = await f.run('Play music.');
   assert.equal(task.status, 'failed'); assert.match(task.error, /result check was unavailable/i);
   assert.deepEqual(f.streamed, []); assert.equal(f.bodies.length, 1);
+  assert.equal(f.stats.checkRequests, 1, 'a malformed verdict is not retried');
+});
+
+test('a transient check failure is retried once and the accepted draft is spoken', async t => {
+  const f = await fixture(t, () => ({ content: 'Hello there.' }), { review: () => 'ANSWER', checkFailures: 1 });
+  const task = await f.run('Say hello in one line.');
+  assert.equal(task.status, 'done', task.error);
+  assert.equal(task.summary, 'Hello there.');
+  assert.equal(f.stats.checkRequests, 2, 'one transport retry happens before failing the turn');
+  assert.equal(f.streamed.join(''), 'Hello there.');
+});
+
+test('two failed check attempts still fail closed without speaking the draft', async t => {
+  const f = await fixture(t, () => ({ content: 'Hello there.' }), { review: () => 'ANSWER', checkFailures: 2 });
+  const task = await f.run('Say hello in one line.');
+  assert.equal(task.status, 'failed'); assert.match(task.error, /result check was unavailable/i);
+  assert.equal(f.stats.checkRequests, 2);
+  assert.deepEqual(f.streamed, []);
 });
 
 test('printed tool markup is never emitted even when the semantic checker accepts the draft', async t => {

@@ -1,5 +1,5 @@
 import { CompatibleClient, resolveProvider, providerClientOptions } from './provider.mjs';
-import { VOICE_COMPATIBLE_PROVIDER } from './voice-providers.mjs';
+import { VOICE_COMPATIBLE_PROVIDER, VOICE_DEFAULT_PROVIDER, VOICE_API_REQUIRED_MESSAGE } from './voice-providers.mjs';
 import { stripForSpeech } from '../channels/voice.mjs';
 import { modelContextWindow } from './model-capabilities.mjs';
 
@@ -51,6 +51,13 @@ export function createVoiceBrain(config, current = {}) {
   const contextWindowExplicit = Boolean(config.voiceContextWindow || config.contextWindowExplicit);
   if (!name) return config.voiceModel ? { client: current.client, model: config.voiceModel,
     contextWindow: config.voiceContextWindow || config.contextWindow, contextWindowExplicit, label: 'current provider' } : null;
+  // "Use your default provider" reuses the live typed-chat session, so the
+  // owner's saved provider, key and model apply without a second setup step.
+  if (name === VOICE_DEFAULT_PROVIDER) {
+    if (!current.client) throw new Error(VOICE_API_REQUIRED_MESSAGE);
+    return { client: current.client, model: config.voiceModel || current.model || config.model,
+      contextWindow: config.voiceContextWindow || config.contextWindow, contextWindowExplicit, label: 'your default provider' };
+  }
   // An owner-supplied OpenAI-compatible service keeps its own URL, key and model;
   // nothing here may fall back to the typed-chat provider's credentials.
   if (name === VOICE_COMPATIBLE_PROVIDER) {

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Agent } from '../../src/core/agent.mjs';
 import { loadConfig } from '../../src/core/config.mjs';
 import { resolveProvider, CompatibleClient } from '../../src/core/provider.mjs';
+import { DEFAULT_DESKTOP_VOICE_PROVIDER, DESKTOP_VOICE_PROVIDERS, VOICE_DEFAULT_PROVIDER } from '../../src/core/voice-providers.mjs';
 
 const voice = await import('../../src/core/voice-session.mjs').catch(() => ({}));
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-session-'));
@@ -88,6 +89,18 @@ test('voice endpoint override wins and its key never comes from the chat provide
   assert.equal(voice.createVoiceBrain({ voiceProvider: 'kilo' }).client.apiKey, '');
   assert.throws(() => voice.createVoiceBrain({ voiceProvider: 'baseten' }), /BASETEN_API_KEY/);
   assert.throws(() => voice.createVoiceBrain({ voiceProvider: 'unknown' }), /VOICE_PROVIDER/);
+});
+
+test('"Use your default provider" pins voice to the live chat session', () => {
+  assert.equal(DEFAULT_DESKTOP_VOICE_PROVIDER, VOICE_DEFAULT_PROVIDER);
+  assert.deepEqual(DESKTOP_VOICE_PROVIDERS, ['default', 'baseten', 'custom']);
+  const client = { tag: 'chat-client' };
+  const brain = voice.createVoiceBrain({ voiceProvider: 'default', provider: 'groq', model: 'typed-model' }, { client, model: 'live-model' });
+  assert.equal(brain.client, client, 'the live typed-chat client is reused, not rebuilt');
+  assert.equal(brain.model, 'live-model', 'the live model wins over the saved typed default');
+  assert.equal(brain.label, 'your default provider');
+  assert.equal(voice.createVoiceBrain({ voiceProvider: 'default', voiceModel: 'voice-model' }, { client, model: 'live-model' }).model, 'voice-model');
+  assert.throws(() => voice.createVoiceBrain({ voiceProvider: 'default' }), /API-backed conversation/);
 });
 
 test('an OpenAI-compatible voice service keeps its own URL, key and model', () => {

@@ -15,8 +15,8 @@ floating companion. **Open conversation** returns to that session's owner.
 - Selecting another conversation ends voice. Existing permission prompts still
   require an answer and take priority over the island's voice view.
 
-Open **Settings → Voice** for the speech key, the request service (Baseten or an
-OpenAI-compatible endpoint) and discovered audio devices.
+Open **Settings → Voice** for the speech key, the request service (your default
+provider, Baseten, or any OpenAI-compatible endpoint) and discovered audio devices.
 On Windows, select **Speakers**, save, then use **Test speakers** to hear a short
 real Sarvam reply. The test uses the same saved output routing as voice, without
 starting a planner or job. A successful player exit does not establish audibility;

@@ -7,6 +7,10 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+- **Voice results no longer fail on a slow evidence check.** The spoken-result check now has a longer bounded timeout, more output headroom for reasoning-backed planners, and one retry after a timeout, rate limit or network blip; a malformed verdict still fails closed. This removes the frequent "voice result check was unavailable" failures on slower providers.
+
+- **Voice request service follows your default provider.** Settings → Voice now offers **Use your default provider** (the out-of-box choice), which reuses whichever provider and model are default for chat. Baseten remains selectable as a dedicated planner, and OpenAI-compatible still accepts any endpoint, key and model.
+
 - **Detached tools, workspace guard and permission modes.** Background workers now keep working after the parent turn and task end (the finished parent checkpoint is no longer inherited). Interactive chats require a chosen folder before file, command, Git or delegation work, and every tool error is shown instead of a generic "Failed". Settings and the chat header offer **Ask / Auto (workspace) / Full access**, with the default Auto, a confirmation for Full, and background/remote surfaces capped. Completion notices are structured cards, excluded from memory, and the automatic follow-up waits briefly while the composer stays usable.
 
 - **Background tasks.** Delegated sub-agents and long-running commands keep working after the turn that started them ends, including when the turn is stopped. When one finishes, Ankita receives a typed completion notice and continues the conversation automatically (queued behind a live turn, capped at three consecutive auto-turns). The chat header lists running tasks with a per-task Stop. Background work is cancelled on quit, not resumed after a restart. See [background tasks](docs/background-tasks.md).

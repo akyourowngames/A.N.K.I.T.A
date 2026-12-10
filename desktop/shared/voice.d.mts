@@ -11,6 +11,8 @@ export type VoiceStatus = { state: VoiceState; ready: boolean; issues: string[];
   outputs?: { id: string; name: string }[]; defaultOutput?: string; outputDevice?: string };
 export const VOICE_EVENT: 'voice-state';
 export const DEFAULT_DESKTOP_VOICE_PROVIDER: string;
+export const VOICE_DEFAULT_PROVIDER: string;
+export const VOICE_BASETEN_PROVIDER: string;
 export const VOICE_COMPATIBLE_PROVIDER: string;
 export const DESKTOP_VOICE_PROVIDERS: readonly string[];
 export const VOICE_API_REQUIRED_MESSAGE: string;
