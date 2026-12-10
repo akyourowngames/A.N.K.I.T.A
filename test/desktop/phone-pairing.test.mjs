@@ -715,6 +715,7 @@ test('call routes ring, answer, stream a frame and reject smuggled fields', asyn
     engine,
     capture: { start: async () => {}, stop: async () => {}, latest: async () => CALL_JPEG, close: async () => {} },
     push: { notifyCall: () => true }, hasPhone: () => true, ringTtlMs: 5000, activeMaxMs: 60000,
+    createAudio: ({ sendSignal }) => ({ sendSignal, signal: async kind => ({ answered: kind === 'offer' }), close: async () => {} }),
   });
   t.after(() => calls.close());
   const { service } = await makePairing(t, { engine, directory }, { calls });
@@ -736,6 +737,15 @@ test('call routes ring, answer, stream a frame and reject smuggled fields', asyn
   assert.equal(seen.status, 200);
   const smuggled = await call(service, '/calls/see', { method: 'POST', token: phone.token, body: { jpeg: 'x', path: '/etc' } });
   assert.equal(smuggled.status, 400, 'unknown fields are rejected');
+  const offer = await call(service, '/calls/signal', { method: 'POST', token: phone.token,
+    body: { id: calls.viewerState().id, kind: 'offer', payload: { sdp: 'v=0 m=audio 9 UDP/TLS/RTP/SAVPF 0' } } });
+  assert.equal(offer.status, 200);
+  assert.equal(offer.json.answered, true);
+  const signals = await call(service, '/calls/signal?after=0', { token: phone.token });
+  assert.equal(signals.status, 200);
+  assert.equal(Array.isArray(signals.json.signals), true);
+  const badSignal = await call(service, '/calls/signal', { method: 'POST', token: phone.token, body: { id: calls.viewerState().id, kind: 'renegotiate', payload: {} } });
+  assert.equal(badSignal.status, 400, 'only offer and ICE are accepted from the phone');
   const caps = await call(service, '/capabilities', { token: phone.token });
   assert.equal(caps.json.calls, true);
   const ended = await call(service, '/calls/end', { method: 'POST', token: phone.token, body: {} });

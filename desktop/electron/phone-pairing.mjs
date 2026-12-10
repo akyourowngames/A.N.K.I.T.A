@@ -16,7 +16,7 @@ import {
   DEVICE_TOKEN_BYTES, PAIR_SECRET_BYTES, MAX_PAIRED_DEVICES, DEVICE_ONLINE_WINDOW_MS,
   MAX_DEVICE_NAME_CHARS, MAX_PLATFORM_CHARS,
   RUN_TIMEOUT_MS, RUN_RETENTION_MS, MAX_RUNS, MAX_RUN_EVENTS, MAX_PROMPT_CHARS,
-  MAX_REPLY_CHARS, MAX_EVENT_DETAIL_CHARS, MAX_REQUEST_BYTES, CALL_FRAME_BYTES,
+  MAX_REPLY_CHARS, MAX_EVENT_DETAIL_CHARS, MAX_REQUEST_BYTES, CALL_FRAME_BYTES, CALL_SIGNAL_BYTES,
   PAIRING_CONFIG_FILE, PAIRING_DEVICES_FILE, PAIRING_CERTIFICATE_FILE, PAIRING_SERVICE_NAME,
   PAIRING_STATUS, PAIRING_STATE,
   normalizePairingCode, formatPairingCode, pairingUri,
@@ -1196,6 +1196,21 @@ export class PhonePairing {
         this.#rate(device, 'call');
         reply(200, this.calls.receivePhoneFrame(device, input.jpeg)); return;
       }
+      if (pathname === PHONE_ROUTES.callSignal && request.method === 'POST') {
+        const input = await this.#readBody(request, CALL_SIGNAL_BYTES + 1024);
+        if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['id', 'kind', 'payload'].includes(key)) ||
+          !['offer', 'ice'].includes(input.kind) || !input.payload || typeof input.payload !== 'object') throw httpError(400, 'Unsupported call signal.');
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        callId(input.id);
+        this.#rate(device, 'call');
+        reply(200, await this.calls.signal(device, { kind: input.kind, payload: input.payload })); return;
+      }
+      if (pathname === PHONE_ROUTES.callSignal && request.method === 'GET') {
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        this.#rate(device, 'call');
+        const after = Number(url.searchParams.get('after') || 0);
+        reply(200, this.calls.pollSignals(device, Number.isSafeInteger(after) ? after : 0)); return;
+      }
       if (pathname === PHONE_ROUTES.push && request.method === 'GET') {
         if (url.search) throw httpError(400, 'Unsupported push query.');
         this.#rate(device, 'read');
@@ -1338,7 +1353,7 @@ export class PhonePairing {
           device: { id: device.id, name: device.name }, teammate: teammate ? { id: teammate.id, name: teammate.name } : null,
           app: { name: PAIRING_SERVICE_NAME }, computer: this.hostname, fingerprint: this.fingerprint(), continuity: true,
           sessions: true, push: Boolean(this.push),
-          calls: Boolean(this.calls), callVideo: this.calls ? ['camera', 'screen', 'see'] : [],
+          calls: Boolean(this.calls), callVideo: this.calls ? ['camera', 'screen', 'see'] : [], callAudio: Boolean(this.calls),
         });
         return;
       }

@@ -1,0 +1,103 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { RTCPeerConnection, RTCRtpCodecParameters, MediaStreamTrack, RtpPacket } from 'werift';
+import { CallAudio } from '../../desktop/electron/call-audio.mjs';
+import { decodeUlaw, encodeUlaw, pcmToWav, rms, ULAW_FRAME_SAMPLES, ULAW_SAMPLE_RATE } from '../../src/core/ulaw.mjs';
+
+const codec = () => new RTCRtpCodecParameters({ mimeType: 'audio/PCMU', clockRate: 8000, channels: 1, payloadType: 0 });
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function tonePcm(ms = 300, frequency = 440, amplitude = 6000) {
+  const samples = Math.floor((ULAW_SAMPLE_RATE * ms) / 1000);
+  const pcm = new Int16Array(samples);
+  for (let i = 0; i < samples; i++) pcm[i] = Math.round(amplitude * Math.sin((2 * Math.PI * frequency * i) / ULAW_SAMPLE_RATE));
+  return pcm;
+}
+
+test('µ-law round-trips a tone and writes a real WAV', () => {
+  const pcm = tonePcm(50);
+  const bytes = encodeUlaw(pcm);
+  const decoded = decodeUlaw(bytes);
+  assert.equal(bytes.length, pcm.length);
+  assert.ok(rms(decoded) > 3000, 'the decoded tone keeps its energy');
+  const wav = pcmToWav(Buffer.from(pcm.buffer));
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(wav.readUInt32LE(24), ULAW_SAMPLE_RATE);
+  assert.equal(wav.length, 44 + pcm.length * 2);
+});
+
+test('a spoken turn flows phone → STT → engine → TTS → phone over real WebRTC', { timeout: 30000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-call-audio-'));
+  const phone = new RTCPeerConnection({ codecs: { audio: [codec()] } });
+  const incoming = [];
+  phone.onTrack.subscribe(track => track.onReceiveRtp.subscribe(rtp => incoming.push(rtp.payload.length)));
+  const sender = await phone.addTrack(new MediaStreamTrack({ kind: 'audio', id: 'phone-mic' }));
+  const states = [], signals = [], sent = [], synthesized = [];
+  const engine = {
+    sent,
+    send(id, text) { sent.push({ id, text }); },
+    async waitForTurn() { await wait(10); },
+    loadThread() { return [{ role: 'user', content: 'hello ankita' }, { role: 'assistant', content: 'Hi from Ankita.' }]; },
+  };
+  const call = new CallAudio({
+    engine, getConfig: () => ({ sarvamApiKey: 'fixture' }), threadId: 'chief', wavDirectory: directory,
+    sendSignal: (kind, payload) => signals.push({ kind, payload }), onState: state => states.push(state),
+    transcribe: async ({ wavPath }) => {
+      assert.equal(fs.readFileSync(wavPath).toString('ascii', 0, 4), 'RIFF', 'STT receives a real WAV');
+      return { text: 'hello ankita' };
+    },
+    synthesizePcm: async text => { synthesized.push(text); return Buffer.from(tonePcm(300).buffer); },
+  });
+  t.after(async () => { await call.close(); await phone.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+
+  const pendingIce = [];
+  let remoteReady = false;
+  phone.onIceCandidate.subscribe(candidate => {
+    if (!candidate) return;
+    const payload = typeof candidate.toJSON === 'function' ? candidate.toJSON() : candidate;
+    if (!remoteReady) pendingIce.push(payload);
+    else call.signal('ice', { candidate: payload }).catch(() => {});
+  });
+  phone.onTrack.subscribe(() => {});
+
+  await phone.setLocalDescription(await phone.createOffer());
+  await call.signal('offer', { sdp: phone.localDescription.sdp });
+  const answer = signals.find(item => item.kind === 'answer');
+  assert.ok(answer, 'CallAudio answered the offer');
+  await phone.setRemoteDescription({ type: 'answer', sdp: answer.payload.sdp });
+  remoteReady = true;
+  for (const candidate of pendingIce) await call.signal('ice', { candidate }).catch(() => {});
+  for (const item of signals.filter(signal => signal.kind === 'ice')) await phone.addIceCandidate(item.payload.candidate).catch(() => {});
+
+  await new Promise(resolve => {
+    const check = () => phone.connectionState === 'connected' ? resolve() : setTimeout(check, 50);
+    check();
+  });
+
+  const speech = encodeUlaw(tonePcm(900));
+  const quiet = encodeUlaw(new Int16Array(ULAW_FRAME_SAMPLES));
+  for (let offset = 0; offset < speech.length; offset += ULAW_FRAME_SAMPLES) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: offset / ULAW_FRAME_SAMPLES, timestamp: offset, ssrc: 777 }, speech.subarray(offset, offset + ULAW_FRAME_SAMPLES)));
+    await wait(20);
+  }
+  for (let frame = 0; frame < 50; frame++) { // 1 s of silence closes the utterance
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: 1000 + frame, timestamp: 8000 + frame * ULAW_FRAME_SAMPLES, ssrc: 777 }, quiet));
+    await wait(20);
+  }
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out: sent=${JSON.stringify(sent)} states=${states.join(',')} rtp=${incoming.length}`)), 8000);
+    const check = () => {
+      if (sent.length && incoming.length > 10) { clearTimeout(timer); resolve(); }
+      else setTimeout(check, 50);
+    };
+    check();
+  });
+  assert.deepEqual(sent[0], { id: 'chief', text: 'hello ankita' });
+  assert.deepEqual(synthesized, ['Hi from Ankita.']);
+  assert.ok(states.includes('thinking') && states.includes('speaking'), states.join(','));
+  assert.equal(incoming.every(size => size === ULAW_FRAME_SAMPLES), true, 'replies arrive as 20 ms PCMU frames');
+});

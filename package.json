@@ -60,6 +60,7 @@
     "electron-updater": "^6.8.9",
     "node-forge": "^1.4.3",
     "playwright": "1.63.0",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "werift": "^0.29.3"
   }
 }
