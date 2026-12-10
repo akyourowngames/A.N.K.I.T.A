@@ -136,3 +136,47 @@ test('quiet noise and trivial transcripts never become turns', { timeout: 30000 
   assert.ok(stats.inFrames > 50, 'the audio arrived and was measured');
   assert.equal(stats.utterances, 0);
 });
+
+test('echoing the reply back never starts another turn', { timeout: 40000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-call-echo-'));
+  const phone = new RTCPeerConnection({ codecs: { audio: [codec()] } });
+  const sender = await phone.addTrack(new MediaStreamTrack({ kind: 'audio', id: 'echo-mic' }));
+  const sent = [], signals = [], states = [];
+  const engine = { sent, send(id, text) { sent.push(text); }, async waitForTurn() { await wait(10); },
+    loadThread() { return [{ role: 'assistant', content: 'Okay, calling mom now.' }]; } };
+  const call = new CallAudio({ engine, getConfig: () => ({ sarvamApiKey: 'fixture' }), threadId: 'chief', wavDirectory: directory,
+    sendSignal: (kind, payload) => signals.push({ kind, payload }), onState: state => states.push(state),
+    transcribe: async () => ({ text: 'call mom please' }), synthesizePcm: async () => Buffer.from(tonePcm(400, 520, 7000).buffer) });
+  t.after(async () => { await call.close(); await phone.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+
+  let echo = 0, sequence = 5000;
+  phone.onTrack.subscribe(track => track.onReceiveRtp.subscribe(rtp => {
+    // The phone speaker is loud and close to its mic: send the same audio straight back.
+    if (echo++ > 40) return;
+    void sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: sequence++, timestamp: sequence * ULAW_FRAME_SAMPLES, ssrc: 999 }, Buffer.from(rtp.payload))).catch(() => {});
+  }));
+  phone.onIceCandidate.subscribe(candidate => { if (candidate) call.signal('ice', { candidate: typeof candidate.toJSON === 'function' ? candidate.toJSON() : candidate }).catch(() => {}); });
+  await phone.setLocalDescription(await phone.createOffer());
+  await call.signal('offer', { sdp: phone.localDescription.sdp });
+  const answer = signals.find(item => item.kind === 'answer');
+  await phone.setRemoteDescription({ type: 'answer', sdp: answer.payload.sdp });
+  for (const item of signals.filter(signal => signal.kind === 'ice')) await phone.addIceCandidate(item.payload.candidate).catch(() => {});
+  await new Promise(resolve => { const check = () => phone.connectionState === 'connected' ? resolve() : setTimeout(check, 50); check(); });
+
+  // One genuine request opens one turn.
+  const speech = encodeUlaw(tonePcm(800, 440, 6000));
+  for (let offset = 0; offset < speech.length; offset += ULAW_FRAME_SAMPLES) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: offset / ULAW_FRAME_SAMPLES, timestamp: offset, ssrc: 777 }, speech.subarray(offset, offset + ULAW_FRAME_SAMPLES)));
+    await wait(20);
+  }
+  for (let frame = 0; frame < 40; frame++) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: 2000 + frame, timestamp: 8000 + frame * ULAW_FRAME_SAMPLES, ssrc: 777 }, encodeUlaw(new Int16Array(ULAW_FRAME_SAMPLES))));
+    await wait(20);
+  }
+  await new Promise(resolve => { const check = () => (sent.length && states.includes('speaking') ? resolve() : setTimeout(check, 50)); check(); });
+  await wait(3500); // let the echoed reply run well past the guard window
+  assert.deepEqual(sent, ['call mom please'], 'the echo was not transcribed into a second request');
+  const stats = call.stats();
+  assert.ok(stats.outFrames > 5, 'the reply was actually streamed');
+  assert.ok(stats.inFrames > echo - 5, 'echo frames were received and judged');
+});
