@@ -1196,6 +1196,20 @@ export class PhonePairing {
         this.#rate(device, 'call');
         reply(200, this.calls.receivePhoneFrame(device, input.jpeg)); return;
       }
+      if (pathname === PHONE_ROUTES.callCameras && request.method === 'GET') {
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        this.#rate(device, 'call');
+        reply(200, { cameras: await this.calls.cameras() }); return;
+      }
+      if (pathname === PHONE_ROUTES.callDevice && request.method === 'POST') {
+        const input = await this.#readBody(request);
+        if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['id', 'device'].includes(key)) ||
+          typeof input.device !== 'string' || !input.device.trim()) throw httpError(400, 'Choose a camera on this computer.');
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        callId(input.id);
+        this.#rate(device, 'call');
+        reply(200, { call: await this.calls.setDevice(device, input.device) }); return;
+      }
       if (pathname === PHONE_ROUTES.callSignal && request.method === 'POST') {
         const input = await this.#readBody(request, CALL_SIGNAL_BYTES + 1024);
         if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['id', 'kind', 'payload'].includes(key)) ||

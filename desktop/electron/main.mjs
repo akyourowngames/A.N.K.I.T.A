@@ -748,6 +748,8 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     case CALL_ACTIONS.decline: return requiredCalls().decline(null);
     case CALL_ACTIONS.end: return requiredCalls().end('desktop-ended');
     case CALL_ACTIONS.source: return requiredCalls().setSource(null, payload?.source);
+    case CALL_ACTIONS.cameras: return requiredCalls().cameras();
+    case CALL_ACTIONS.device: return requiredCalls().setDevice(null, payload?.device);
     case PHONE_PAIRING_ACTIONS.saveCertificate: {
       const certificate = requiredPhonePairing().certificate();
       if (!certificate) throw new Error('The pairing certificate is not ready yet.');

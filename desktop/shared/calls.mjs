@@ -3,6 +3,6 @@
 export const CALL_EVENT = 'call-state';
 export const CALL_SOURCES = Object.freeze(['camera', 'screen']);
 export const CALL_ACTIONS = Object.freeze({
-  start: 'callStart', answer: 'callAnswer', decline: 'callDecline', end: 'callEnd', source: 'callSource', state: 'callState',
+  start: 'callStart', answer: 'callAnswer', decline: 'callDecline', end: 'callEnd', source: 'callSource', device: 'callDevice', cameras: 'callCameras', state: 'callState',
 });
 export const CALL_PHASE_LABELS = Object.freeze({ idle: 'No call', ringing: 'Calling your phone', active: 'On a call' });

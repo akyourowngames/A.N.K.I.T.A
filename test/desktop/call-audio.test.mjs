@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RTCPeerConnection, RTCRtpCodecParameters, MediaStreamTrack, RtpPacket } from 'werift';
-import { CallAudio } from '../../desktop/electron/call-audio.mjs';
+import { CallAudio, classifyUtterance } from '../../desktop/electron/call-audio.mjs';
 import { decodeUlaw, encodeUlaw, pcmToWav, rms, ULAW_FRAME_SAMPLES, ULAW_SAMPLE_RATE } from '../../src/core/ulaw.mjs';
 
 const codec = () => new RTCRtpCodecParameters({ mimeType: 'audio/PCMU', clockRate: 8000, channels: 1, payloadType: 0 });
@@ -100,4 +100,39 @@ test('a spoken turn flows phone → STT → engine → TTS → phone over real W
   assert.deepEqual(synthesized, ['Hi from Ankita.']);
   assert.ok(states.includes('thinking') && states.includes('speaking'), states.join(','));
   assert.equal(incoming.every(size => size === ULAW_FRAME_SAMPLES), true, 'replies arrive as 20 ms PCMU frames');
+});
+
+test('quiet noise and trivial transcripts never become turns', { timeout: 30000 }, async t => {
+  assert.equal(classifyUtterance('Ankita.'), 'trivial');
+  assert.equal(classifyUtterance('hi'), 'trivial');
+  assert.equal(classifyUtterance('Call mom', { lastText: 'call mom.', lastAt: 0, now: 5000 }), 'duplicate');
+  assert.equal(classifyUtterance('Call mom', { lastText: 'call mom.', lastAt: 0, now: 60000 }), 'request');
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-call-quiet-'));
+  const phone = new RTCPeerConnection({ codecs: { audio: [codec()] } });
+  const sender = await phone.addTrack(new MediaStreamTrack({ kind: 'audio', id: 'quiet-mic' }));
+  const sent = [], signals = [];
+  const engine = { sent, send(id, text) { sent.push(text); }, async waitForTurn() {}, loadThread() { return [{ role: 'assistant', content: 'unused' }]; } };
+  const call = new CallAudio({ engine, getConfig: () => ({ sarvamApiKey: 'fixture' }), threadId: 'chief', wavDirectory: directory,
+    sendSignal: (kind, payload) => signals.push({ kind, payload }), transcribe: async () => ({ text: 'Ankita.' }), synthesizePcm: async () => Buffer.alloc(0) });
+  t.after(async () => { await call.close(); await phone.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  phone.onIceCandidate.subscribe(candidate => { if (candidate) call.signal('ice', { candidate: typeof candidate.toJSON === 'function' ? candidate.toJSON() : candidate }).catch(() => {}); });
+  await phone.setLocalDescription(await phone.createOffer());
+  await call.signal('offer', { sdp: phone.localDescription.sdp });
+  const answer = signals.find(item => item.kind === 'answer');
+  await phone.setRemoteDescription({ type: 'answer', sdp: answer.payload.sdp });
+  for (const item of signals.filter(signal => signal.kind === 'ice')) await phone.addIceCandidate(item.payload.candidate).catch(() => {});
+  await new Promise(resolve => { const check = () => phone.connectionState === 'connected' ? resolve() : setTimeout(check, 50); check(); });
+
+  // Room noise: a low hum well under the speech floor, for two seconds.
+  const quiet = encodeUlaw(tonePcm(2000, 120, 120));
+  for (let offset = 0; offset < quiet.length; offset += ULAW_FRAME_SAMPLES) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: offset / ULAW_FRAME_SAMPLES, timestamp: offset, ssrc: 901 }, quiet.subarray(offset, offset + ULAW_FRAME_SAMPLES)));
+    await wait(20);
+  }
+  await wait(1200);
+  assert.deepEqual(sent, [], 'nothing was spoken, so no turn was started');
+  const stats = call.stats();
+  assert.ok(stats.inFrames > 50, 'the audio arrived and was measured');
+  assert.equal(stats.utterances, 0);
 });

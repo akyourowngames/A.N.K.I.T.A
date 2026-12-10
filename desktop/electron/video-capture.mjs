@@ -39,6 +39,7 @@ export class VideoCapture {
     return jpeg ? Buffer.from(jpeg, 'base64') : null;
   }
   status() { return this.call('status'); }
+  devices() { return this.call('devices'); }
   async close() {
     if (this.closed) return;
     try { await this.call('close'); } catch { /* The child is gone either way. */ }

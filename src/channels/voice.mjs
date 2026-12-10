@@ -214,6 +214,16 @@ export async function listMicrophones() {
   return parseMicList(out);
 }
 
+// Capture tools frequently register a virtual webcam (OBS, EShare, DroidCam).
+// A call must prefer the real hardware camera unless the owner picks otherwise.
+const VIRTUAL_CAMERA = /virtual|obs|eshare|manycam|snap\s*camera|droidcam|epoccam|iriun|ndi|screen capture/i;
+
+export function pickCamera(devices = []) {
+  const list = devices.filter(device => device && typeof device.name === 'string');
+  const physical = list.filter(device => !VIRTUAL_CAMERA.test(device.name));
+  return physical.find(device => /integrated|webcam|usb|camera/i.test(device.name)) || physical[0] || list[0] || null;
+}
+
 export async function listCameras() {
   const args =
     process.platform === "win32"
