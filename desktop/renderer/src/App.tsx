@@ -8,6 +8,7 @@ import { TeammateDialog } from './components/TeammateDialog';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FullAccessDialog } from './components/FullAccessDialog';
 import { UpdateBanner } from './components/UpdateBanner';
+import { CallBanner } from './components/CallBanner';
 import { VersionMismatchNotice } from './components/VersionMismatchNotice';
 import { SettingsDialog, type SettingsTab } from './components/SettingsDialog';
 import { OnboardingDialog } from './components/OnboardingDialog';
@@ -497,6 +498,7 @@ export default function App() {
     {state.approvals[0] && <ApprovalDialog approval={state.approvals[0]} onAnswer={answer} />}
     {state.deviceCode && <div className="modal-backdrop"><div className="auth-dialog" role="dialog" aria-modal="true"><div className="modal-symbol"><Icon name="external" size={22} /></div><h2>Connect to GitHub</h2><p>Open the verification page and enter this code to connect your Copilot account.</p><div className="device-code">{state.deviceCode.user_code}</div><button className="button-primary" onClick={() => void window.ankita.openExternal(state.deviceCode!.verification_uri)}>Open GitHub <Icon name="external" size={15} /></button><small>Waiting for authorization…</small></div></div>}
     {showOnboarding && <OnboardingDialog initialName={preferences.username} initialTimeZone={preferences.timeZone} onSave={saveOnboarding} onSkip={skipOnboarding} />}
+    {state.call && <CallBanner call={state.call} phoneFrame={state.callPhoneFrame} />}
     {update && <UpdateBanner update={update} onInstall={installUpdate} onOpenRelease={() => void window.ankita.openExternal('https://github.com/akyourowngames/A.N.K.I.T.A/releases/latest')} onDismiss={dismissUpdate} />}
     {state.compat && !state.compat.ok && !state.compatDismissed && <VersionMismatchNotice compat={state.compat} hasUpdate={update?.type === 'downloaded'} onRestart={recoverFromMismatch} onDismiss={() => dispatch({ type: 'compat-dismissed' })} />}
     {paletteOpen && <PaletteModal threadId={state.selectedId} revision={`${toolsRevision}:${state.jobs.map(job => `${job.id}:${job.enabled}:${job.nextRunAt}`).join('|')}`} onClose={() => setPaletteOpen(false)} onCommand={runCommand} />}

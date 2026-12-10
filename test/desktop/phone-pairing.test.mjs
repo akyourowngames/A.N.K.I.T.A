@@ -74,6 +74,7 @@ async function makePairing(t, { engine, directory }, options = {}) {
     devicesFile: path.join(directory, 'phone-devices.json'),
     safeStorage: SAFE_STORAGE,
     engine,
+    calls: options.calls ?? null,
     addresses: options.addresses ?? [TEST_LAN_ADDRESS],
     hostname: 'ankita-test',
     emit: event => events.push(event),
@@ -704,4 +705,39 @@ test('phone activity updates are coalesced for the renderer', async t => {
   ]);
   await new Promise(resolve => setTimeout(resolve, 350));
   assert.equal(count() - before, 1, 'two audits within the window emit one snapshot');
+});
+
+test('call routes ring, answer, stream a frame and reject smuggled fields', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const { PhoneCalls } = await import('../../desktop/electron/phone-calls.mjs');
+  const CALL_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 0xff, 0xd9]);
+  const calls = new PhoneCalls({
+    engine,
+    capture: { start: async () => {}, stop: async () => {}, latest: async () => CALL_JPEG, close: async () => {} },
+    push: { notifyCall: () => true }, hasPhone: () => true, ringTtlMs: 5000, activeMaxMs: 60000,
+  });
+  t.after(() => calls.close());
+  const { service } = await makePairing(t, { engine, directory }, { calls });
+  const phone = await pair(service);
+  assert.equal((await call(service, '/calls/current')).status, 401, 'a call state needs the paired phone key');
+  const idle = await call(service, '/calls/current', { token: phone.token });
+  assert.equal(idle.json.call.phase, 'idle');
+  calls.start({ threadId: engine.listTeammates()[0].id, message: 'Lunch is ready' });
+  const ringing = await call(service, '/calls/current', { token: phone.token });
+  assert.equal(ringing.json.call.phase, 'ringing');
+  assert.equal(ringing.json.call.message, 'Lunch is ready');
+  assert.deepEqual(ringing.json.video.capabilities, ['camera', 'screen', 'see']);
+  const answered = await call(service, '/calls/accept', { method: 'POST', token: phone.token, body: {} });
+  assert.equal(answered.status, 200);
+  assert.equal(answered.json.call.phase, 'active');
+  const frame = await call(service, '/calls/frame', { token: phone.token });
+  assert.match(frame.json.frame.jpeg, /^data:image\/jpeg;base64,/);
+  const seen = await call(service, '/calls/see', { method: 'POST', token: phone.token, body: { jpeg: CALL_JPEG.toString('base64') } });
+  assert.equal(seen.status, 200);
+  const smuggled = await call(service, '/calls/see', { method: 'POST', token: phone.token, body: { jpeg: 'x', path: '/etc' } });
+  assert.equal(smuggled.status, 400, 'unknown fields are rejected');
+  const caps = await call(service, '/capabilities', { token: phone.token });
+  assert.equal(caps.json.calls, true);
+  const ended = await call(service, '/calls/end', { method: 'POST', token: phone.token, body: {} });
+  assert.equal(ended.json.call.phase, 'idle');
 });

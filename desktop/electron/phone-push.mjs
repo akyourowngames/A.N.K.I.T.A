@@ -84,6 +84,25 @@ export class PhonePush {
     if (this.data.tokens.length !== before) this.#save();
   }
 
+  /** Ring the phone for an incoming call. High priority, still inside the hourly cap. */
+  notifyCall({ callId, threadId = '', caller = 'Ankita', message = '' } = {}) {
+    const now = this.now();
+    const recipients = this.data.tokens.filter(token => {
+      if (now - (token.hourStart || 0) >= 3600000) { token.hourStart = now; token.hourCount = 0; }
+      return (token.hourCount || 0) < PUSH_MAX_PER_HOUR;
+    });
+    if (!recipients.length) return false;
+    const payload = {
+      title: 'Ankita is calling',
+      body: `${String(caller).slice(0, PUSH_LABEL_CHARS)} · ${String(this.computer).slice(0, PUSH_LABEL_CHARS)}`,
+      sound: 'default', priority: 'high',
+      data: { v: 1, kind: 'call', sessionId: threadId, callId, message: String(message || '').slice(0, 200) },
+    };
+    for (const token of recipients) { token.hourCount = (token.hourCount || 0) + 1; void this.#deliver(token, payload); }
+    this.#save();
+    return true;
+  }
+
   handle(event) {
     if (!event || typeof event.threadId !== 'string') return;
     if (event.type === 'approval-request') {

@@ -189,6 +189,7 @@ export type EngineEvent = (
   | { type: 'channels-updated'; channels: ChannelsView }
   | { type: 'phone-pairing-changed'; snapshot: PhonePairingSnapshot }
   | { type: 'phone-pairing-request'; requestId: string; deviceName: string; platform: string }
+  | { type: 'call-state'; call: CallStateView; phoneFrame?: string; endedReason?: string }
   | { type: 'browser-plugins-changed' | typeof COMPUTER_USE_CHANGED }
   | { type: typeof CHATGPT_CONNECTION_CHANGED; state: ChatGptConnectionState }
   | { type: 'browser-install-progress'; text: string }
@@ -212,6 +213,11 @@ export type EngineEvent = (
 ) & { sequence?: number };
 
 export type CompanionCaptureItem = { id: string; ticketId: string; threadId: string; surface: 'main' | 'island'; attachment: {name: string; image: boolean; data: string} };
+
+export type CallStateView = {
+  id: string | null; phase: 'idle' | 'ringing' | 'active'; threadId: string | null; threadName: string;
+  message: string; source: 'camera' | 'screen'; startedAt: number; phoneFrameAt: number; videoReady: boolean;
+};
 
 export type DesktopApi = {
   redact(text: string): Promise<string>;

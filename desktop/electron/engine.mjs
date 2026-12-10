@@ -1355,7 +1355,7 @@ export class DesktopEngine {
       autoProject: false,
       onTurnComplete: info => this.projectTurnComplete(id, info),
       browserManager: this.browserManager, browserThreadId: id,
-      toolContext: { ...this.assistant().context(id), workspaceMissing: !workspacePath, permissionMode: config.permissionMode, scheduler: this.schedule(), scheduleThreadId: id, projectsFile: this.projectsFile,
+      toolContext: { ...this.assistant().context(id), workspaceMissing: !workspacePath, permissionMode: config.permissionMode, scheduler: this.schedule(), scheduleThreadId: id, projectsFile: this.projectsFile, phoneCalls: this.phoneCalls,
         selectBrowserUpload: async ({ signal } = {}) => {
           signal?.throwIfAborted();
           if (agent.browserCredentialAllowed !== true || agent.config?.backgroundJob || typeof this.selectBrowserUpload !== 'function') throw new Error('Choose upload files from a foreground desktop conversation.');

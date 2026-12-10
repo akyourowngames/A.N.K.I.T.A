@@ -32,10 +32,17 @@ export const MAX_PROMPT_CHARS = 8000;
 export const MAX_REPLY_CHARS = 24000;
 export const MAX_EVENT_DETAIL_CHARS = 2400;
 export const MAX_REQUEST_BYTES = 16384;
+export const CALL_FRAME_BYTES = 400 * 1024; // Bytes: one base64 JPEG from the phone camera; larger is not a frame.
+export const CALL_RING_TTL_MS = 45000; // Milliseconds a ringing call waits before it expires on its own.
+export const CALL_ACTIVE_MAX_MS = 30 * 60 * 1000; // Milliseconds: hard cap on one active call, independent of use.
+export const CALL_MESSAGE_CHARS = 240; // Characters shown on the phone ring screen under the caller name.
+export const CALL_FRAME_MIN_INTERVAL_MS = 1200; // Milliseconds between accepted phone frames, so uploads stay bounded.
 
 // Additive browser continuity contract; native v1 {version,prompt} stays valid.
 export const PHONE_CLIENT_ROOT = `${PHONE_PAIRING_ROOT}/phone`;
-export const PHONE_ROUTES = Object.freeze({ pair: `${PHONE_PAIRING_ROOT}/pair`, revoke: `${PHONE_PAIRING_ROOT}/pair/revoke`, capabilities: `${PHONE_PAIRING_ROOT}/capabilities`, runs: `${PHONE_PAIRING_ROOT}/runs`, history: `${PHONE_PAIRING_ROOT}/history`, tasks: `${PHONE_PAIRING_ROOT}/tasks`, context: `${PHONE_PAIRING_ROOT}/context`, sessions: `${PHONE_PAIRING_ROOT}/sessions`, push: `${PHONE_PAIRING_ROOT}/push`, pushRegister: `${PHONE_PAIRING_ROOT}/push/register` });
+export const PHONE_ROUTES = Object.freeze({ pair: `${PHONE_PAIRING_ROOT}/pair`, revoke: `${PHONE_PAIRING_ROOT}/pair/revoke`, capabilities: `${PHONE_PAIRING_ROOT}/capabilities`, runs: `${PHONE_PAIRING_ROOT}/runs`, history: `${PHONE_PAIRING_ROOT}/history`, tasks: `${PHONE_PAIRING_ROOT}/tasks`, context: `${PHONE_PAIRING_ROOT}/context`, sessions: `${PHONE_PAIRING_ROOT}/sessions`, push: `${PHONE_PAIRING_ROOT}/push`, pushRegister: `${PHONE_PAIRING_ROOT}/push/register`,
+  callsCurrent: `${PHONE_PAIRING_ROOT}/calls/current`, callAccept: `${PHONE_PAIRING_ROOT}/calls/accept`, callDecline: `${PHONE_PAIRING_ROOT}/calls/decline`,
+  callEnd: `${PHONE_PAIRING_ROOT}/calls/end`, callSource: `${PHONE_PAIRING_ROOT}/calls/source`, callFrame: `${PHONE_PAIRING_ROOT}/calls/frame`, callSee: `${PHONE_PAIRING_ROOT}/calls/see` });
 export const PHONE_HISTORY_LIMIT = 40; // Visible user/assistant messages, never raw tools or hidden history.
 export const PHONE_HISTORY_CHARS = 24000; // Total excerpt characters returned per history request.
 export const PHONE_TASK_LIMIT = 30; // Most recent tasks in the assigned conversation.
@@ -65,7 +72,7 @@ export const WATCH_SWEEP_MS = 30000; // Background sweep interval for expired wa
 export const PHONE_SESSION_READ_BYTES = 262144; // Bytes: JSON-encoded transcript entries returned per session read.
 export const PHONE_SESSION_PENDING_LIMIT = 8; // Pending approvals included per session read.
 export const DEVICE_RATE_WINDOW_MS = 60000; // Counting window for per-device request limits.
-export const DEVICE_RATE_LIMITS = Object.freeze({ message: 12, approval: 40, stop: 10, read: 480 }); // Requests per window; reads cover run polling every 300 ms.
+export const DEVICE_RATE_LIMITS = Object.freeze({ message: 12, approval: 40, stop: 10, read: 480, call: 300 }); // Requests per window; reads cover run polling every 300 ms.
 export const DEVICE_TURN_WINDOW_MS = 3600000; // Hourly window for turns started from one device.
 export const DEVICE_TURNS_PER_WINDOW = 30; // Turns one phone may start per hour.
 export const DEVICE_ACTIVITY_LIMIT = 50; // Audit entries kept in memory.

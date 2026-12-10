@@ -7,6 +7,9 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+- **Ankita Call (ring + eyes).** The desktop can ring a paired phone over the existing LAN bridge with a full-screen incoming-call notification, custom ringtone and vibration, and the phone polls `calls/current` in the foreground. Answering starts a live call view: the phone shows the laptop camera (switchable to the screen), the desktop shows a calm call strip with the phone's shared snapshots, and a `call_phone` tool lets Ankita start the call with approval. Frames stay in memory on the local network and stop on hang-up, phone disconnect or a 30-minute cap. Duplex voice lands in the next PR.
+
+
 - **Review triage fixes (11).** Startup profiling keeps the slowest entry per kind with a 32-per-kind default cap and a global ceiling, rejects typo'd kinds loudly, and marks stale numbers instead of dropping them. MCP approval hashes env variable names (not rotated values) and recomputes on load. Live job reads serve head-plus-tail once output rolls over, and Linux jobs run in a per-job user cgroup so Stop kills setsid grandchildren. The task lock is a fail-fast claim per contender with recorded process start times (recycled PIDs are ignored), its contention test now proves overlap, and prune records zombie folders instead of swallowing ENOTEMPTY. Today keeps finished-but-unseen results past midnight until the owner opens them.
 
 - **Voice results no longer fail on a slow evidence check.** The spoken-result check now has a longer bounded timeout, more output headroom for reasoning-backed planners, and one retry after a timeout, rate limit or network blip; a malformed verdict still fails closed. This removes the frequent "voice result check was unavailable" failures on slower providers.
