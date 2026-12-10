@@ -7,6 +7,9 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+- **Call polish from the first real session.** Calls now prefer a physical webcam over virtual screen-capture cameras (OBS, EShare, DroidCam) and can switch cameras from the bridge; audio gets a higher speech floor, a 700 ms echo guard after Ankita speaks, sustained-loud barge-in, duplicate-transcript suppression and short/trivial phrase rejection, so a silent night or a phone echo can no longer start repeated turns. The phone redesigned call screen fills the entire display, wraps its controls at 320 px, forces speakerphone with a proper call audio session, and shows the desktop's audio state or error.
+
+
 - **Ankita Call part 2 (duplex voice).** Accepting a call now starts a real WebRTC audio leg (PCMU) over the same pinned bridge: the desktop answers the phone's offer through `calls/signal`, decodes µ-law audio, closes a spoken turn after 650 ms of quiet, runs it through the normal conversation with Sarvam speech-to-text, and streams the Sarvam reply back as paced 20 ms RTP frames. Speaking over a reply stops it (barge-in). Audio lives in memory; the only file is a short-lived WAV for the existing STT path, removed immediately. Requires werift on the desktop and react-native-webrtc on the phone.
 
 

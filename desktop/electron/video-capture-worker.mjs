@@ -1,6 +1,6 @@
 import { parentPort } from 'node:worker_threads';
 import { spawn } from 'node:child_process';
-import { audioDeps, listCameras } from '../../src/channels/voice.mjs';
+import { audioDeps, listCameras, pickCamera } from '../../src/channels/voice.mjs';
 
 const SOI = Buffer.from([0xff, 0xd8]);
 const EOI = Buffer.from([0xff, 0xd9]);
@@ -42,7 +42,7 @@ async function start({ source = 'camera', device } = {}) {
   let chosen = device;
   if (source === 'camera' && !chosen) {
     const cameras = await listCameras().catch(() => []);
-    chosen = cameras[0]?.name;
+    chosen = pickCamera(cameras)?.name;
     if (!chosen) throw new Error('No camera found on this computer.');
   }
   const args = captureArgs({ source, device: chosen });
