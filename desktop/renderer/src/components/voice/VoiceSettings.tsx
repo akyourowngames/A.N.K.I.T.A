@@ -147,6 +147,7 @@ export function VoiceSettings({ preferences, onSaved }: { preferences: DesktopPr
         </div>
       </div>
       <p className="settings-help">In standby, speech is checked for the wake word by the speech service; anything without it is discarded.</p>
+      {status?.narration && status.narration.attempted > 0 && <p className="voice-settings-hint">Spoken updates: {status.narration.delivered} delivered · {status.narration.timeout} timed out · {status.narration.length} too long · {status.narration.repeat} repeats skipped.</p>}
     </section>
     <section className="settings-panel" aria-labelledby="voice-connections-title">
       <div className="settings-section-lead"><span className="settings-section-symbol"><Icon name="key" size={18} /></span><div><h2 id="voice-connections-title">Voice connections</h2><p>Sarvam listens and speaks. Choose who plans your requests.</p></div></div>

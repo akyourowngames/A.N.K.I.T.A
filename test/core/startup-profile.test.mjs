@@ -90,3 +90,17 @@ test('per-kind caps keep the slowest entry, reject typo kinds, and mark stale ro
   assert.equal(profile.snapshot().find(record => record.name === 'slow-plugin')?.stale, true, 'age is visible, not silently dropped');
   assert.match(profile.format(), /slow-plugin.*stale/);
 });
+
+test('cold baselines sit next to warm timings and first tool calls get their own table', async () => {
+  const { StartupProfile } = await api();
+  let now = 0, wall = 5000;
+  const profile = new StartupProfile({ now: () => now, wallNow: () => wall });
+  now = 40; profile.finish('skill', 'warmable', 0, 'ready');
+  now = 10; profile.finish('skill', 'warmable', 0, 'ready');
+  assert.match(profile.format(), /cold 40\.0 ms/, 'the first (cold) number is not lost to a warm reload');
+  now = 25; profile.firstUse('read_file', 0, 'ok');
+  now = 99; profile.firstUse('read_file', 0, 'ok');
+  assert.match(profile.firstUseReport(), /read_file 25\.0 ms \(ok\)/);
+  assert.doesNotMatch(profile.firstUseReport(), /99\.0/);
+  assert.doesNotMatch(profile.format(), /read_file/, 'first-use rows stay out of the boot report');
+});

@@ -23,6 +23,7 @@ function normalizeFact(fact, usage = {}) {
     ...fact,
     confidence: Number.isFinite(fact.confidence) ? Math.min(1, Math.max(0, fact.confidence)) : DEFAULT_CONFIDENCE,
     lastRecalledAt: typeof fact.lastRecalledAt === 'string' ? fact.lastRecalledAt : null,
+    lastConfirmedAt: typeof fact.lastConfirmedAt === 'string' ? fact.lastConfirmedAt : null,
     recallCount: Math.max(0, Math.floor(Number(fact.recallCount) || 0)),
     readOnlyRecallCount: Math.max(0, Math.floor(Number(usage.count ?? fact.readOnlyRecallCount) || 0)),
     lastReadOnlyRecalledAt: typeof (usage.lastAt ?? fact.lastReadOnlyRecalledAt) === 'string' ? (usage.lastAt ?? fact.lastReadOnlyRecalledAt) : null,
@@ -105,7 +106,7 @@ export class ProfileStore {
     }
   }
 
-  add({ text, kind = 'fact', always, source = null, confidence } = {}) {
+  add({ text, kind = 'fact', always, source = null, confidence, confirmed = true } = {}) {
     if (typeof text !== 'string' || !text.trim()) throw new Error('text is required');
     if (always !== undefined && typeof always !== 'boolean') throw new Error('always must be boolean');
     return this.mutate(() => {
@@ -113,13 +114,17 @@ export class ProfileStore {
       if (existing) {
         if (always !== undefined) existing.always = always;
         existing.source = source;
-        existing.updatedAt = new Date().toISOString();
+        const now = new Date().toISOString();
+        existing.updatedAt = now;
+        if (confirmed) existing.lastConfirmedAt = now;
         if (confidence !== undefined) existing.confidence = clampConfidence(confidence);
         return existing;
       }
       const at = new Date().toISOString();
       const fact = { id: randomUUID(), text: text.trim(), kind: String(kind).slice(0, 40), always: always === true,
         createdAt: at, updatedAt: at, source, confidence: confidence === undefined ? DEFAULT_CONFIDENCE : clampConfidence(confidence),
+        // Usage never proves freshness. Only a user-facing statement confirms a fact.
+        lastConfirmedAt: confirmed ? at : null,
         lastRecalledAt: null, recallCount: 0, readOnlyRecallCount: 0, lastReadOnlyRecalledAt: null, conflictsWith: [] };
       this.facts.push(fact);
       return fact;
@@ -186,7 +191,7 @@ export class ProfileStore {
     return updated || {};
   }
 
-  update(id, patch = {}) {
+  update(id, patch = {}, { confirmed = patch.confirmed !== false } = {}) {
     if (patch.text !== undefined && (typeof patch.text !== 'string' || !patch.text.trim())) throw new Error('text is required');
     if (patch.always !== undefined && typeof patch.always !== 'boolean') throw new Error('always must be boolean');
     return this.mutate(() => {
@@ -198,7 +203,11 @@ export class ProfileStore {
       if (patch.kind !== undefined) fact.kind = String(patch.kind).slice(0, 40);
       if (patch.always !== undefined) fact.always = patch.always;
       fact.source = patch.source ?? null;
-      fact.updatedAt = new Date().toISOString();
+      const now = new Date().toISOString();
+      fact.updatedAt = now;
+      // Recall is not re-affirmation: only a user-facing write moves the
+      // confirmation clock that expiry and confidence read.
+      if (confirmed) fact.lastConfirmedAt = now;
       return fact;
     });
   }

@@ -5,6 +5,7 @@ import * as channel from '../../src/channels/voice.mjs';
 import { DesktopAudioDevices } from './audio-devices.mjs';
 import { isPrivateAudioOutput } from '../../src/channels/audio-device.mjs';
 import { createVoiceBrain, createAcknowledgements, createVoiceReportSpeech } from '../../src/core/voice-session.mjs';
+import { voiceNarrationStats } from '../../src/core/voice-narrator.mjs';
 import { prepareVoiceStreamClip, isVoiceStreamClip } from '../../src/channels/voice-stream-clip.mjs';
 import { createVoiceNarrator } from '../../src/core/voice-narrator.mjs';
 import { configuredSecrets, redactText } from '../../src/core/redact.mjs';
@@ -147,7 +148,7 @@ export class DesktopVoice {
       defaultOutput = outputs.find(device => device.id === defaultId)?.name || '';
     } catch (error) { issues.push(this.clean(error.message)); }
     return { state: this.snapshot(), ready: !issues.length, issues, microphones: microphones.map(mic => ({ name: this.clean(mic.name) })), microphone: config.micDevice || '',
-      outputs, defaultOutput, outputDevice: config.voiceOutputDevice || '' };
+      outputs, defaultOutput, outputDevice: config.voiceOutputDevice || '', narration: voiceNarrationStats() };
   }
 
   async start({ threadId } = {}) {

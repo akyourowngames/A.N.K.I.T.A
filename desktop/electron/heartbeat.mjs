@@ -27,6 +27,18 @@ export const HEARTBEAT_ENDPOINT = 'https://jfmsgssfeuluyvezxzic.supabase.co';
 export const HEARTBEAT_ANON_KEY = 'sb_publishable_Rg_VmiUvO9BHwm2IBl6Dmw_av68hycO';
 
 const HEARTBEAT_TIMEOUT_MS = 5000;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** A proxy must be HTTPS, or loopback for local development; anything else is refused. */
+export function normalizeHeartbeatProxy(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))) return null;
+    if (url.username || url.password || url.hash) return null;
+    return url.toString();
+  } catch { return null; }
+}
 
 /** UTC calendar day, so "one ping per install per day" means the same day everywhere. */
 export function heartbeatDay(now = new Date()) {
@@ -70,10 +82,15 @@ export async function sendHeartbeat({
   anonKey = HEARTBEAT_ANON_KEY,
   version = '',
   platform = process.platform,
+  proxyUrl = '',
   fetchImpl = fetch,
   now = new Date(),
 } = {}) {
-  if (!endpoint || !anonKey || !version) return false;
+  // With a proxy, the Supabase endpoint/key never reach the client process; the
+  // proxy adds them server-side and the client sends no credentials at all.
+  const proxy = normalizeHeartbeatProxy(proxyUrl);
+  if (proxyUrl && !proxy) return false;
+  if (!version || (!proxy && (!endpoint || !anonKey))) return false;
   const day = heartbeatDay(now);
   let state = readState(file);
   if (state.lastPingDay === day) return false; // Already counted today.
@@ -91,18 +108,11 @@ export async function sendHeartbeat({
     day,
   });
   let response = null;
+  const target = proxy || `${String(endpoint).replace(/\/+$/, '')}/rest/v1/heartbeats`;
+  const headers = proxy ? { 'Content-Type': 'application/json', Prefer: 'return=minimal' }
+    : { 'Content-Type': 'application/json', apikey: anonKey, Authorization: `Bearer ${anonKey}`, Prefer: 'return=minimal' };
   try {
-    response = await fetchImpl(`${String(endpoint).replace(/\/+$/, '')}/rest/v1/heartbeats`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: anonKey,
-        Authorization: `Bearer ${anonKey}`,
-        Prefer: 'return=minimal',
-      },
-      body,
-      signal: AbortSignal.timeout(HEARTBEAT_TIMEOUT_MS),
-    });
+    response = await fetchImpl(target, { method: 'POST', headers, body, signal: AbortSignal.timeout(HEARTBEAT_TIMEOUT_MS) });
   } catch { return false; } // Offline or endpoint down: the app works exactly as before.
   // A duplicate means this install/day already landed (for example, the app
   // closed after the insert but before its local state file was updated).

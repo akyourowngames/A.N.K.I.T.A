@@ -187,11 +187,15 @@ test('an inferred fact from extraction is softer than one the user stated direct
   assert.ok(inferred.fact.confidence < 1, 'an extracted guess is marked softer');
 });
 
-test('a fact not recalled for a long time is hidden by default and returned on request', async t => {
+test('a fact not confirmed for a long time is hidden by default and returned on request', async t => {
   const ctx = tempProfile(t);
   const s = new ProfileStore(ctx.profileFile).load();
   const old = s.add({ text: 'Uses an ancient laptop' });
-  s.mutate(() => { s.facts.find(f => f.id === old.id).updatedAt = new Date(Date.now() - 400 * 86400000).toISOString(); });
+  s.mutate(() => {
+    const fact = s.facts.find(f => f.id === old.id);
+    fact.updatedAt = new Date(Date.now() - 400 * 86400000).toISOString();
+    fact.lastConfirmedAt = fact.updatedAt;
+  });
   ctx.config = { memoryStaleDays: 90 };
   const hidden = JSON.parse(await recall.run({ query: 'ancient laptop', project: 'personal' }, ctx));
   assert.ok(!hidden.results.some(row => row.text === 'Uses an ancient laptop'), 'stale facts do not crowd recall');
@@ -199,28 +203,32 @@ test('a fact not recalled for a long time is hidden by default and returned on r
   assert.ok(shown.results.some(row => row.text === 'Uses an ancient laptop'), 'an explicit ask still finds it');
 });
 
-test('pins bypass the forget window and the forget clock follows last use', async t => {
+test('pins bypass the forget window and the forget clock follows confirmation, not use', async t => {
   const ctx = tempProfile(t);
   const s = new ProfileStore(ctx.profileFile).load();
   const old = new Date(Date.now() - 400 * 86400000).toISOString();
   const recent = new Date(Date.now() - 7 * 86400000).toISOString();
   const pinned = s.add({ text: 'Pinned ancient telescope preference', always: true });
   const unpinned = s.add({ text: 'Unpinned ancient telescope preference' });
-  const recalled = s.add({ text: 'Recently used telescope preference' });
+  const confirmed = s.add({ text: 'Recently confirmed telescope preference' });
+  const merelyUsed = s.add({ text: 'Frequently recalled telescope preference' });
   s.mutate(() => {
-    s.facts.find(f => f.id === pinned.id).updatedAt = old;
-    s.facts.find(f => f.id === unpinned.id).updatedAt = old;
-    const row = s.facts.find(f => f.id === recalled.id);
-    row.updatedAt = old;
-    row.lastRecalledAt = recent;
+    for (const id of [pinned.id, unpinned.id, confirmed.id, merelyUsed.id]) {
+      const fact = s.facts.find(f => f.id === id);
+      fact.updatedAt = old;
+      fact.lastConfirmedAt = old;
+    }
+    s.facts.find(f => f.id === confirmed.id).lastConfirmedAt = recent;
+    s.facts.find(f => f.id === merelyUsed.id).lastRecalledAt = recent;
   });
   ctx.config = { memoryStaleDays: 90, memoryForgetDays: 30 };
   const result = JSON.parse(await recall.run({ query: 'telescope preference', project: 'personal' }, ctx));
-  assert.ok(result.results.some(row => row.id === pinned.id), 'an old pin survives even when never recalled');
-  assert.ok(result.results.some(row => row.id === recalled.id), 'a recent use keeps an old edit inside the forget window');
-  assert.ok(!result.results.some(row => row.id === unpinned.id), 'an old unpinned fact still ages out');
-  const recalledRow = result.results.find(row => row.id === recalled.id);
-  assert.equal(recalledRow.at, recent, 'the row uses lastRecalledAt before updatedAt');
+  assert.ok(result.results.some(row => row.id === pinned.id), 'an old pin survives even when never confirmed');
+  assert.ok(result.results.some(row => row.id === confirmed.id), 'a recent confirmation keeps an old fact inside the forget window');
+  assert.ok(!result.results.some(row => row.id === unpinned.id), 'an old unconfirmed fact still ages out');
+  assert.ok(!result.results.some(row => row.id === merelyUsed.id), 'frequent use does not count as confirmation');
+  const confirmedRow = result.results.find(row => row.id === confirmed.id);
+  assert.equal(confirmedRow.at, recent, 'the row date is the confirmation time');
 });
 
 test('recall records that a fact was used, in one batched write', async t => {
@@ -230,7 +238,8 @@ test('recall records that a fact was used, in one batched write', async t => {
   await recall.run({ query: 'dark themes', project: 'personal' }, ctx);
   const after = new ProfileStore(ctx.profileFile).load().facts.find(f => f.id === fact.id);
   assert.equal(after.recallCount, 1);
-  assert.ok(after.lastRecalledAt, 'the ageing clock is refreshed');
+  assert.ok(after.lastRecalledAt, 'usage is recorded');
+  assert.equal(after.lastConfirmedAt, fact.lastConfirmedAt, 'recall never counts as confirmation');
   assert.equal(after.readOnlyRecallCount, 0, 'normal recall does not increment the read-only counter');
 });
 
@@ -272,24 +281,26 @@ test('a damaged usage sidecar does not hide facts or overwrite the damaged sidec
   assert.equal(fs.readFileSync(usageFile, 'utf8'), damaged, 'the damaged sidecar is left intact for recovery');
 });
 
-test('recent use preserves an old fact, while old and never-recalled facts use the edit-time fallback', async t => {
+test('recent confirmation preserves an old fact, while mere use and old facts fall back to their edit time', async t => {
   const ctx = tempProfile(t);
   const s = new ProfileStore(ctx.profileFile).load();
   const old = new Date(Date.now() - 400 * 86400000).toISOString();
   const silentAt = new Date(Date.now() - 120 * 86400000).toISOString();
   const usedAt = new Date(Date.now() - 60 * 86400000).toISOString();
   const used = s.add({ text: 'Frequently used blue telescope setup', confidence: 0.9 });
-  const silent = s.add({ text: 'Never recalled blue telescope setup', confidence: 0.9 });
+  const confirmed = s.add({ text: 'Recently confirmed blue telescope setup', confidence: 0.9 });
   s.mutate(() => {
     const usedFact = s.facts.find(f => f.id === used.id);
     usedFact.updatedAt = old;
     usedFact.lastRecalledAt = usedAt;
-    const silentFact = s.facts.find(f => f.id === silent.id);
-    silentFact.updatedAt = silentAt;
+    usedFact.lastConfirmedAt = old;
+    const confirmedFact = s.facts.find(f => f.id === confirmed.id);
+    confirmedFact.updatedAt = silentAt;
+    confirmedFact.lastConfirmedAt = usedAt;
   });
   ctx.config = { memoryStaleDays: 30, memoryForgetDays: 365 };
   const result = JSON.parse(await recall.run({ query: 'blue telescope setup', project: 'personal', includeStale: true }, ctx));
-  assert.deepEqual(result.results.map(row => row.id), [used.id, silent.id], 'equal lexical matches rank by effective confidence then last use');
+  assert.deepEqual(result.results.map(row => row.id), [confirmed.id, used.id], 'ranking follows confirmation, not use');
   assert.equal(result.results[0].at, usedAt);
   assert.equal(result.results[0].confidence, 0.9, 'the stored confidence stays visible unchanged');
   assert.ok(result.results[0].effectiveConfidence > result.results[1].effectiveConfidence);

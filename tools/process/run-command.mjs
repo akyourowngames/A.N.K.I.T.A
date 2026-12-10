@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { JobOutput, clamp, jobsOf, jobSnapshot, notifyJob, waitForExit } from '../shared/_jobs.mjs';
 import { audit } from '../shared/_audit.mjs';
 import { killTree } from '../shared/_job-tree.mjs';
@@ -7,6 +9,8 @@ import { spawnWindowsJob } from '../shared/_job-launcher.mjs';
 import { linuxScopeSupport, scopeLaunch, scopeUnitName, stopScope } from '../shared/_linux-scope.mjs';
 export { waitForExit } from '../shared/_jobs.mjs';
 export { killTree } from '../shared/_job-tree.mjs';
+
+const SPILL_RETENTION_MS = 60 * 60 * 1000; // Milliseconds: how long a finished job's full-output file stays readable.
 
 export const name = 'run_command';
 export const description = 'Run a shell command. Returns after yield_ms (default 1000) with a job ID if still running, so the conversation can continue. Use background:true for servers; job_status lists/reads jobs, job_input sends stdin, job_wait waits briefly, job_stop ends them. ' +
@@ -61,15 +65,21 @@ export async function run(args, ctx = {}) {
     }
   }
   catch (err) { return `Error: failed to spawn: ${err.message}`; }
-  const job = { id, command: args.command, cwd, child, out: new JobOutput(clamp(args.max_output_bytes, 65536, 1024, 4 * 1024 * 1024)),
+  const spillPath = path.join(os.tmpdir(), 'ankita-jobs', `${process.pid}-${id}.log`);
+  const job = { id, command: args.command, cwd, child, out: new JobOutput(clamp(args.max_output_bytes, 65536, 1024, 4 * 1024 * 1024), { spillPath }),
     startedAt: Date.now(), done: false, stopped: false, code: null, readOffset: 0, background: !!args.background, callId: ctx.callId ?? null };
   jobs.set(id, job);
+  // Retention is bounded: the spill file is removed an hour after the job starts
+  // unless the session ends first. Mode 0600 keeps other local users out on POSIX.
+  const spillTimer = setTimeout(() => { try { fs.unlinkSync(spillPath); } catch {} }, SPILL_RETENTION_MS);
+  spillTimer.unref?.();
   child.stdout.on('data', d => job.out.append(d)); child.stderr.on('data', d => job.out.append(d));
   child.stdin.on('error', () => {});
   let deadline;
   const finish = (code, signal, error) => {
     if (job.done) return;
     job.done = true; job.code = code; job.signal = signal; job.error = error ?? job.error; job.endedAt = Date.now();
+    job.out.closeSpill();
     clearTimeout(deadline);
     audit(ctx, { tool: name, command: args.command, cwd, exit: code, signal, error: job.error, durationMs: job.endedAt - job.startedAt, background: job.background });
     if (job.background) notifyJob(ctx, 'finished', job);

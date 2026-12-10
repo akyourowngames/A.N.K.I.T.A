@@ -94,8 +94,10 @@ test('staleness ignores pins and needs a real elapsed window', () => {
   assert.equal(isStale({ ...old, always: true }, { staleDays: 90 }), false, 'pins never go stale');
   assert.equal(isStale({ text: 'b', updatedAt: new Date().toISOString() }, { staleDays: 90 }), false);
   assert.equal(isStale(old, { staleDays: 0 }), false, 'the feature is off when the window is zero');
-  assert.equal(isStale({ text: 'c', lastRecalledAt: new Date().toISOString(), updatedAt: old.updatedAt }, { staleDays: 90 }), false,
-    'a recent recall keeps a fact fresh');
+  assert.equal(isStale({ text: 'c', lastRecalledAt: new Date().toISOString(), updatedAt: old.updatedAt }, { staleDays: 90 }), true,
+    'recent use does not keep a fact fresh');
+  assert.equal(isStale({ text: 'd', lastConfirmedAt: new Date().toISOString(), updatedAt: old.updatedAt }, { staleDays: 90 }), false,
+    'a recent confirmation keeps a fact fresh');
 });
 
 test('effective confidence decays smoothly after the stale window without changing stored confidence', () => {

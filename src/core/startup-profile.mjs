@@ -14,12 +14,27 @@ export class StartupProfile {
     this.now = now; this.wallNow = wallNow; this.limit = limit;
     this.perKindLimits = { ...Object.fromEntries(PROFILE_KINDS.map(kind => [kind, perKindLimit])), ...perKindLimits };
     this.records = new Map();
+    this.firstUses = new Map(); // First tool call per name, kept apart from boot timings.
   }
   finish(kind, name, started, status) {
     if (!PROFILE_KINDS.includes(kind)) throw new Error(`Unknown startup profile kind "${kind}". Add it to PROFILE_KINDS deliberately.`);
     const key = `${kind}:${name}`;
-    this.records.set(key, { kind, name, durationMs: Math.max(0, this.now() - started), status, recordedAt: this.wallNow() });
+    const durationMs = Math.max(0, this.now() - started);
+    // The first measurement in this process is the cold baseline; later reloads
+    // are warm. Both stay visible so a slow cold start is not hidden by a fast
+    // warm number (and vice versa).
+    const coldMs = this.records.get(key)?.coldMs ?? durationMs;
+    this.records.set(key, { kind, name, durationMs, coldMs, status, recordedAt: this.wallNow() });
     this.evict(kind);
+  }
+  /** Latency of the first call of a tool in this process; later calls are ignored. */
+  firstUse(name, started, status) {
+    if (this.firstUses.has(name)) return;
+    this.firstUses.set(name, { name, durationMs: Math.max(0, this.now() - started), status, recordedAt: this.wallNow() });
+  }
+  firstUseReport() {
+    const rows = [...this.firstUses.values()].sort((a, b) => b.durationMs - a.durationMs);
+    return `First tool call timings (ms): ${rows.length ? rows.map(row => `${row.name} ${row.durationMs.toFixed(PROFILE_DECIMALS)} ms (${row.status})`).join(' · ') : 'no tool calls measured yet'}`;
   }
   /** Keep the slowest records: a slow plugin must not be crowded out by a pile of fast entries. */
   evict(kind) {
@@ -34,7 +49,7 @@ export class StartupProfile {
       this.records.delete(key);
     }
   }
-  clear() { this.records.clear(); }
+  clear() { this.records.clear(); this.firstUses.clear(); }
   snapshot() {
     const at = this.wallNow();
     return [...this.records.values()].map(record => ({ ...record, stale: at - record.recordedAt > PROFILE_STALE_MS }))
@@ -42,7 +57,7 @@ export class StartupProfile {
   }
   format() {
     const records = this.snapshot();
-    return `Startup timings (ms): ${records.length ? records.map(record => `${record.kind} ${record.name} ${record.durationMs.toFixed(PROFILE_DECIMALS)} ms (${record.status}${record.stale ? '; stale, refreshed after a reload' : ''}; ${record.kind === 'plugin' ? `/mcp disable ${record.name}` : 'Plugins → Skills → Disable'})`).join(' · ') : 'no components measured yet'}`;
+    return `Startup timings (ms): ${records.length ? records.map(record => `${record.kind} ${record.name} ${record.durationMs.toFixed(PROFILE_DECIMALS)} ms (${record.status}${record.coldMs !== record.durationMs ? `; cold ${record.coldMs.toFixed(PROFILE_DECIMALS)} ms` : ''}${record.stale ? '; stale, refreshed after a reload' : ''}; ${record.kind === 'plugin' ? `/mcp disable ${record.name}` : 'Plugins → Skills → Disable'})`).join(' · ') : 'no components measured yet'}`;
   }
 }
 
