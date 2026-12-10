@@ -16,7 +16,7 @@ import {
   DEVICE_TOKEN_BYTES, PAIR_SECRET_BYTES, MAX_PAIRED_DEVICES, DEVICE_ONLINE_WINDOW_MS,
   MAX_DEVICE_NAME_CHARS, MAX_PLATFORM_CHARS,
   RUN_TIMEOUT_MS, RUN_RETENTION_MS, MAX_RUNS, MAX_RUN_EVENTS, MAX_PROMPT_CHARS,
-  MAX_REPLY_CHARS, MAX_EVENT_DETAIL_CHARS, MAX_REQUEST_BYTES,
+  MAX_REPLY_CHARS, MAX_EVENT_DETAIL_CHARS, MAX_REQUEST_BYTES, CALL_FRAME_BYTES,
   PAIRING_CONFIG_FILE, PAIRING_DEVICES_FILE, PAIRING_CERTIFICATE_FILE, PAIRING_SERVICE_NAME,
   PAIRING_STATUS, PAIRING_STATE,
   normalizePairingCode, formatPairingCode, pairingUri,
@@ -163,13 +163,14 @@ async function writePrivate(file, value) {
  * tool approvals and thread history.
  */
 export class PhonePairing {
-  constructor({ configFile, devicesFile, safeStorage, engine, emit = () => {}, addresses, hostname = osHostname(), now = Date.now, platform = process.platform }) {
+  constructor({ configFile, devicesFile, safeStorage, engine, emit = () => {}, addresses, hostname = osHostname(), now = Date.now, platform = process.platform, calls = null }) {
     if (!engine) throw new Error('Phone pairing needs the desktop engine');
     this.configFile = configFile;
     this.devicesFile = devicesFile;
     this.safeStorage = safeStorage;
     this.engine = engine;
     this.emit = emit;
+    this.calls = calls;
     this.addressProvider = addresses ? () => addresses : () => lanAddresses();
     this.hostname = hostname;
     this.now = now;
@@ -509,6 +510,7 @@ export class PhonePairing {
   async revokeDevice(deviceId) {
     const device = this.devices.find(item => item.id === deviceId);
     if (!device) throw new Error('That phone is not paired.');
+    this.calls?.deviceGone(device.id);
     for (const [id, run] of this.runs) if (run.deviceId === device.id) { this.#cancelRun(run); this.runs.delete(id); }
     this.#dropDeviceWatchers(device.id);
     this.push?.removeDevice(device.id);
@@ -523,6 +525,7 @@ export class PhonePairing {
     const device = this.devices.find(item => item.id === deviceId);
     if (!device) throw new Error('That phone is not paired.');
     if (!this.#teammates().some(item => item.id === teammateId)) throw new Error('Choose an existing teammate.');
+    this.calls?.deviceGone(device.id);
     for (const [id, run] of this.runs) if (run.deviceId === device.id) { this.#cancelRun(run); this.runs.delete(id); }
     this.#dropDeviceWatchers(device.id);
     this.push?.removeDevice(device.id);
@@ -1056,15 +1059,15 @@ export class PhonePairing {
     return started;
   }
 
-  async #readBody(request) {
+  async #readBody(request, maxBytes = MAX_REQUEST_BYTES) {
     const declared = Number(request.headers['content-length']);
-    if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) throw httpError(413, 'The request is too large.');
+    if (Number.isFinite(declared) && declared > maxBytes) throw httpError(413, 'The request is too large.');
     const type = String(request.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     if (type !== 'application/json') throw httpError(415, 'Send JSON to this endpoint.');
     const chunks = []; let size = 0;
     for await (const chunk of request) {
       size += chunk.length;
-      if (size > MAX_REQUEST_BYTES) throw httpError(413, 'The request is too large.');
+      if (size > maxBytes) throw httpError(413, 'The request is too large.');
       chunks.push(chunk);
     }
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
@@ -1132,6 +1135,67 @@ export class PhonePairing {
       }
       const device = this.#authenticate(request);
       if (!device) throw httpError(401, 'Pair this phone with the desktop first.');
+      // When a phone names a call, it must be the current one; stale taps lose politely.
+      const callId = value => {
+        if (value === undefined) return;
+        const current = this.calls?.viewerState?.().id;
+        if (typeof value !== 'string' || !current || value !== current) throw httpError(404, 'This call is no longer current.');
+      };
+      if (pathname === PHONE_ROUTES.callsCurrent && request.method === 'GET') {
+        if (url.search) throw httpError(400, 'Unsupported call query.');
+        this.#rate(device, 'call');
+        const call = this.calls?.viewerState?.() || { phase: 'idle', videoReady: false, source: 'camera' };
+        reply(200, { call, video: { ready: call.videoReady === true, source: call.source || 'camera', capabilities: ['camera', 'screen', 'see'] } });
+        return;
+      }
+      if (pathname === PHONE_ROUTES.callAccept && request.method === 'POST') {
+        const input = await this.#readBody(request);
+        if (!input || typeof input !== 'object' || Object.keys(input).some(key => key !== 'id')) throw httpError(400, 'Unsupported call answer.');
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        callId(input.id);
+        this.#rate(device, 'call');
+        reply(200, { call: await this.calls.accept(device) }); return;
+      }
+      if (pathname === PHONE_ROUTES.callDecline && request.method === 'POST') {
+        const input = await this.#readBody(request);
+        if (!input || typeof input !== 'object' || Object.keys(input).some(key => key !== 'id')) throw httpError(400, 'Unsupported call answer.');
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        callId(input.id);
+        this.#rate(device, 'call');
+        reply(200, { call: await this.calls.decline(device) }); return;
+      }
+      if (pathname === PHONE_ROUTES.callEnd && request.method === 'POST') {
+        const input = await this.#readBody(request);
+        if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['id', 'reason'].includes(key)) ||
+          (input.reason !== undefined && typeof input.reason !== 'string')) throw httpError(400, 'Unsupported call end.');
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        callId(input.id);
+        this.#rate(device, 'call');
+        reply(200, { call: await this.calls.end('phone-ended') }); return;
+      }
+      if (pathname === PHONE_ROUTES.callSource && request.method === 'POST') {
+        const input = await this.#readBody(request);
+        if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['id', 'source'].includes(key)) ||
+          typeof input.source !== 'string' || !['camera', 'screen'].includes(input.source)) throw httpError(400, 'Choose the camera or the screen.');
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        callId(input.id);
+        this.#rate(device, 'call');
+        reply(200, { call: await this.calls.setSource(device, input.source) }); return;
+      }
+      if (pathname === PHONE_ROUTES.callFrame && request.method === 'GET') {
+        if (url.search) throw httpError(400, 'Unsupported call frame query.');
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        this.#rate(device, 'call');
+        reply(200, { frame: await this.calls.frame(device) }); return;
+      }
+      if (pathname === PHONE_ROUTES.callSee && request.method === 'POST') {
+        const input = await this.#readBody(request, CALL_FRAME_BYTES + 4096);
+        if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['id', 'jpeg'].includes(key)) || typeof input.jpeg !== 'string') throw httpError(400, 'Unsupported camera frame.');
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        callId(input.id);
+        this.#rate(device, 'call');
+        reply(200, this.calls.receivePhoneFrame(device, input.jpeg)); return;
+      }
       if (pathname === PHONE_ROUTES.push && request.method === 'GET') {
         if (url.search) throw httpError(400, 'Unsupported push query.');
         this.#rate(device, 'read');
@@ -1274,6 +1338,7 @@ export class PhonePairing {
           device: { id: device.id, name: device.name }, teammate: teammate ? { id: teammate.id, name: teammate.name } : null,
           app: { name: PAIRING_SERVICE_NAME }, computer: this.hostname, fingerprint: this.fingerprint(), continuity: true,
           sessions: true, push: Boolean(this.push),
+          calls: Boolean(this.calls), callVideo: this.calls ? ['camera', 'screen', 'see'] : [],
         });
         return;
       }

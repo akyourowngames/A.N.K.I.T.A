@@ -18,6 +18,9 @@ import { CONFIG_DIR } from '../../src/core/config.mjs';
 import { shutdownFileToolWorkers } from '../../src/tooling/tool-worker.mjs';
 import { CompanionCapture } from './companion-capture.mjs';
 import { PhonePairing } from './phone-pairing.mjs';
+import { PhoneCalls } from './phone-calls.mjs';
+import { VideoCapture } from './video-capture.mjs';
+import { CALL_ACTIONS } from '../shared/calls.mjs';
 import { PHONE_PAIRING_ACTIONS, PAIRING_CONFIG_FILE, PAIRING_DEVICES_FILE } from '../shared/phone-pairing.mjs';
 import { BACKGROUND_TASK_ACTIONS } from '../shared/background-task.mjs';
 import { runCaptureAction } from './capture-actions.mjs';
@@ -60,6 +63,7 @@ let drainingQuit = false;
 let companionCapture = null;
 let captureStartup = null;
 let phonePairing = null;
+let phoneCalls = null;
 const CAPTURE_CONFIG_FILE = 'companion-capture.json'; // Private bridge port and paired-helper credentials in CONFIG_DIR.
 const COMPANION_DIRECTORY = 'chatgpt-companion'; // The only real unpacked ANKITA extension folder for Chrome/Edge.
 const PAIRING_NOTIFICATION = Object.freeze({ title: 'Pairing request', body: name => `${name} wants to connect to ${APP_NAME}. Approve it in Settings.` }); // Shown only while the window is out of sight.
@@ -435,11 +439,22 @@ function createWindow() {
   // Same assistant, separate per-phone credentials: the pairing bridge only
   // forwards turns into the engine the desktop is already running.
   if (phonePairing) phonePairing.engine = engine;
+  if (phoneCalls) phoneCalls.engine = engine;
   else {
+    phoneCalls = new PhoneCalls({
+      engine,
+      capture: new VideoCapture(),
+      hasPhone: () => Boolean(phonePairing?.snapshot()?.devices?.length),
+      push: { notifyCall: payload => phonePairing?.push?.notifyCall?.(payload) },
+      emit: event => sendToWindows(event),
+    });
+  }
+  if (engine) engine.phoneCalls = phoneCalls;
+  if (!phonePairing) {
     phonePairing = new PhonePairing({
       configFile: path.join(CONFIG_DIR, PAIRING_CONFIG_FILE),
       devicesFile: path.join(CONFIG_DIR, PAIRING_DEVICES_FILE),
-      safeStorage, engine,
+      safeStorage, engine, calls: phoneCalls,
       emit: event => {
         sendToWindows(event);
         if (event.type === 'phone-pairing-request' && (!window?.isVisible() || !window?.isFocused()) && Notification.isSupported()) {
@@ -482,6 +497,11 @@ function requiredEngine() {
 function requiredPhonePairing() {
   if (!phonePairing) throw new Error('Phone pairing is not ready');
   return phonePairing;
+}
+
+function requiredCalls() {
+  if (!phoneCalls) throw new Error('Calls are not ready');
+  return phoneCalls;
 }
 
 ipcMain.handle('engine:invoke', async (event, action, payload) => {
@@ -719,6 +739,12 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
       return pairing.snapshot();
     }
     case PHONE_PAIRING_ACTIONS.selectAddress: return requiredPhonePairing().selectAddress(payload?.address ?? null);
+    case CALL_ACTIONS.state: return phoneCalls?.viewerState() || { id: null, phase: 'idle' };
+    case CALL_ACTIONS.start: return requiredCalls().start({ threadId: payload?.threadId, message: payload?.message, source: payload?.source });
+    case CALL_ACTIONS.answer: return requiredCalls().accept(null);
+    case CALL_ACTIONS.decline: return requiredCalls().decline(null);
+    case CALL_ACTIONS.end: return requiredCalls().end('desktop-ended');
+    case CALL_ACTIONS.source: return requiredCalls().setSource(null, payload?.source);
     case PHONE_PAIRING_ACTIONS.saveCertificate: {
       const certificate = requiredPhonePairing().certificate();
       if (!certificate) throw new Error('The pairing certificate is not ready yet.');
@@ -822,7 +848,7 @@ if (!gotLock) {
     event.preventDefault(); if (drainingQuit) return; drainingQuit = true;
     hideIsland();
     stopCursorFeed();
-    void Promise.allSettled([Promise.resolve(engine?.close()), Promise.resolve(companionCapture?.close()), Promise.resolve(phonePairing?.close())]).finally(() => {
+    void Promise.allSettled([Promise.resolve(engine?.close()), Promise.resolve(companionCapture?.close()), Promise.resolve(phoneCalls?.close()), Promise.resolve(phonePairing?.close())]).finally(() => {
       quitting = true;
       // Windows refuses app.quit while the resident island remains non-closable; normal use still keeps it protected.
       if (island && !island.isDestroyed()) island.setClosable(true);

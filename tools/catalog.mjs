@@ -20,6 +20,7 @@ import * as git from './git/git.mjs';
 import * as portStatus from './process/port-status.mjs';
 import * as killProcess from './process/kill-process.mjs';
 import * as openApp from './apps/open-app.mjs';
+import * as callPhone from './calls/call-phone.mjs';
 import * as imageGenerate from './images/image-generate.mjs';
 import * as unsplashSearch from './images/unsplash-search.mjs';
 import * as pixabaySearch from './images/pixabay-search.mjs';
@@ -80,6 +81,12 @@ export const CATEGORIES = [
     summary: 'delegate tasks and exchange messages with background sub-agents',
     keywords: ['delegate', 'subagent', 'sub-agent', 'parallel agents', 'child agent'],
     tools: [delegateTask, subagentControl],
+  },
+  {
+    id: 'calls',
+    summary: 'ring the paired phone and share this computer\'s camera or screen on the local network',
+    keywords: ['call', 'call me', 'phone call', 'video call', 'ring', 'camera', 'watch', 'see my screen'],
+    tools: [callPhone],
   },
   {
     id: 'browser',

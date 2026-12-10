@@ -122,3 +122,18 @@ test('receipts remove a token rejected after the send was accepted', async t => 
   assert.deepEqual(f.push.status('d1'), { registered: false, scope: null });
   assert.ok(f.calls.some(item => String(item.url).endsWith('/getReceipts') && item.body.ids.includes('ticket-1')));
 });
+
+test('a call rings with a high-priority call payload even while a session is watched', async t => {
+  const f = fixture(t);
+  f.push.register('d1', { token: TOKEN, scope: 'all' });
+  f.watching(true); // A ringing call is not suppressed by an active session view.
+  assert.equal(f.push.notifyCall({ callId: 'call-9', threadId: 'chief', caller: 'Chief', message: 'Lunch is ready' }), true);
+  const sent = f.calls.at(-1).body;
+  assert.equal(sent.data.kind, 'call');
+  assert.equal(sent.data.callId, 'call-9');
+  assert.equal(sent.data.sessionId, 'chief');
+  assert.equal(sent.priority, 'high');
+  assert.match(sent.title, /calling/i);
+  assert.equal(sent.to, TOKEN);
+  f.close();
+});

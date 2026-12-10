@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PhoneCalls } from '../../desktop/electron/phone-calls.mjs';
+import { parseDevices } from '../../src/channels/voice.mjs';
+
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+const B64 = JPEG.toString('base64');
+
+function fixture(t, overrides = {}) {
+  const events = [], pushes = [], started = [];
+  let now = 1_000;
+  const call = new PhoneCalls({
+    engine: { listTeammates: () => [{ id: 'chief', name: 'Chief' }] },
+    capture: {
+      start: async args => { started.push(args); },
+      stop: async () => {},
+      latest: async () => JPEG,
+      close: async () => {},
+    },
+    push: { notifyCall: payload => { pushes.push(payload); return true; } },
+    hasPhone: () => true,
+    emit: event => events.push(event),
+    now: () => now,
+    ids: () => 'call-1',
+    ringTtlMs: 50,
+    activeMaxMs: 60_000,
+    ...overrides,
+  });
+  t.after(() => call.close());
+  return { call, events, pushes, started, advance: ms => { now += ms; } };
+}
+
+test('a call rings, pushes, answers, streams a frame and ends cleanly', async t => {
+  const { call, events, pushes, started } = fixture(t);
+  const ringing = call.start({ threadId: 'chief', message: 'Dinner is ready' });
+  assert.equal(ringing.phase, 'ringing');
+  assert.equal(ringing.message, 'Dinner is ready');
+  assert.deepEqual(pushes[0], { callId: 'call-1', threadId: 'chief', caller: 'Chief', message: 'Dinner is ready' });
+  await assert.rejects(call.frame(null), error => error.status === 409, 'no frames before the call is answered');
+
+  const active = await call.accept(null);
+  assert.equal(active.phase, 'active');
+  assert.deepEqual(started, [{ source: 'camera' }]);
+  const frame = await call.frame(null);
+  assert.match(frame.jpeg, /^data:image\/jpeg;base64,/);
+  assert.equal(Buffer.from(frame.jpeg.split(',')[1], 'base64').length, JPEG.length);
+
+  const seen = call.receivePhoneFrame({ id: 'phone-1' }, B64);
+  assert.ok(seen.at > 0);
+  assert.equal(events.at(-1).phoneFrame.startsWith('data:image/jpeg;base64,'), true, 'the desktop overlay receives the phone snapshot');
+  assert.throws(() => call.receivePhoneFrame({ id: 'phone-1' }, B64), /too quickly/, 'uploads are bounded');
+  await call.end('done');
+  assert.equal(call.viewerState().phase, 'idle');
+  assert.equal(events.at(-1).endedReason, 'done');
+});
+
+test('one call at a time, unpaired phones refused, source switches and expiry work', async t => {
+  const { call, started } = fixture(t);
+  assert.throws(() => call.start({ threadId: 'missing' }), /existing conversation/);
+  call.start({ threadId: 'chief' });
+  assert.throws(() => call.start({ threadId: 'chief' }), /already in progress/);
+  await call.accept(null);
+  await call.setSource(null, 'screen');
+  assert.deepEqual(started.at(-1), { source: 'screen' });
+  assert.throws(() => call.receivePhoneFrame({ id: 'phone-1' }, 'not a frame'), /valid camera frame/);
+  await call.decline(null);
+  assert.equal(call.viewerState().phase, 'idle');
+
+  const unpaired = fixture(t, { hasPhone: () => false });
+  assert.throws(() => unpaired.call.start({ threadId: 'chief' }), /Pair a phone/);
+});
+
+test('a ringing call expires on its own and a foreign phone cannot read its frames', async t => {
+  const { call, events } = fixture(t);
+  call.start({ threadId: 'chief' });
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(call.viewerState().phase, 'idle');
+  assert.equal(events.at(-1).endedReason, 'no-answer');
+
+  const second = fixture(t);
+  await second.call.accept(null).catch(() => {});
+  second.call.start({ threadId: 'chief' });
+  await second.call.accept({ id: 'phone-1' });
+  assert.throws(() => second.call.receivePhoneFrame({ id: 'phone-2' }, B64), /another phone/, 'only the answering phone drives the call');
+});
+
+test('device enumeration keeps cameras apart from microphones', () => {
+  const stderr = '[dshow @ 1] "Microphone (USB)" (audio)\n[dshow @ 1] "HD Webcam" (video)\n  Alternative name "@device_cm_1"\n[dshow @ 1] "Second Display" (video)\n';
+  assert.deepEqual(parseDevices(stderr, 'video'), [{ name: 'HD Webcam', alt: '@device_cm_1' }, { name: 'Second Display', alt: '' }]);
+  assert.deepEqual(parseDevices(stderr, 'audio'), [{ name: 'Microphone (USB)', alt: '' }]);
+});
