@@ -14,6 +14,11 @@ async function run(args = {}, ctx = {}) {
   } catch (error) { return `Error: ${error.message}`; }
 }
 
-export const needsApproval = true;
-export const approval = { kind: 'call', detail: args => `Call the paired phone${args?.message ? `: ${String(args.message).slice(0, 80)}` : ''} and share this computer's camera on the local network.` };
+/** Every call asks once: it shares this computer's camera on the local network. */
+export function needsApproval() { return true; }
+
+export function approval(args = {}) {
+  return `Call the paired phone${args?.message ? `: ${String(args.message).slice(0, 80)}` : ''} and share this computer's camera on the local network.`;
+}
+
 export { run };
