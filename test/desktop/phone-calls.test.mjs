@@ -89,3 +89,29 @@ test('device enumeration keeps cameras apart from microphones', () => {
   assert.deepEqual(parseDevices(stderr, 'video'), [{ name: 'HD Webcam', alt: '@device_cm_1' }, { name: 'Second Display', alt: '' }]);
   assert.deepEqual(parseDevices(stderr, 'audio'), [{ name: 'Microphone (USB)', alt: '' }]);
 });
+
+test('a phone offer starts audio once, answers queue for polling, and bad signals are refused', async t => {
+  let created = 0, audio = null;
+  const { call } = fixture(t, {
+    createAudio: ({ sendSignal }) => {
+      created += 1;
+      audio = { sendSignal, close: async () => { audio.closed = true; }, signal: async (kind, payload) => ({ answered: kind === 'offer', kind, sdpSeen: payload.sdp }) };
+      return audio;
+    },
+  });
+  call.start({ threadId: 'chief' });
+  await call.accept({ id: 'phone-1' });
+  assert.equal(call.viewerState().audio, 'waiting');
+  const result = await call.signal({ id: 'phone-1' }, { kind: 'offer', payload: { sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\n' } });
+  assert.equal(created, 1);
+  assert.equal(result.answered, true);
+  audio.sendSignal('answer', { sdp: 'v=0 answer' });
+  audio.sendSignal('ice', { candidate: { candidate: 'abc' } });
+  const polled = call.pollSignals({ id: 'phone-1' }, 0);
+  assert.deepEqual(polled.signals.map(item => item.kind), ['answer', 'ice']);
+  assert.equal(polled.cursor, 2);
+  assert.equal(call.pollSignals({ id: 'phone-1' }, 2).signals.length, 0);
+  await assert.rejects(call.signal({ id: 'phone-1' }, { kind: 'renegotiate', payload: {} }), /Unsupported call signal/);
+  await call.end('done');
+  assert.equal(audio.closed, true, 'audio closes with the call');
+});
