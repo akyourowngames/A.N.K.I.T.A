@@ -38,15 +38,24 @@ export class DesktopAssistant {
     const tasks = this.tasks.list().filter(task => owners.has(task.ownerId));
     const day = new Intl.DateTimeFormat(SNAPSHOT_LOCALE, { timeZone: this.engine.config?.timeZone, dateStyle: 'short' });
     const unfinished = tasks.filter(task => task.status !== 'completed').slice(0, ASSISTANT_LIST_LIMIT);
-    const recent = tasks.filter(task => task.status === 'completed' && day.format(task.updatedAt) === day.format(at)).slice(0, ASSISTANT_LIST_LIMIT);
+    // An unseen result is still work waiting for an owner, so it stays past midnight.
+    const unseen = task => task.resultSeenAt === null;
+    const recent = tasks.filter(task => task.status === 'completed' && (unseen(task) || day.format(task.updatedAt) === day.format(at))).slice(0, ASSISTANT_LIST_LIMIT);
+    const waiting = tasks.filter(task => task.status === 'completed' && unseen(task)).length;
     const jobs = this.engine.schedule().list();
     const upcoming = jobs.filter(job => job.enabled && job.nextRunAt).sort((a, b) => a.nextRunAt.localeCompare(b.nextRunAt)).slice(0, ASSISTANT_LIST_LIMIT);
     const pending = jobs.flatMap(job => this.engine.schedule().pendingDeliveries(job.threadId)).filter((item, i, all) => all.findIndex(other => other.runId === item.runId) === i);
     const commitments = (this.engine.listProjects?.() || []).filter(project => !project.archived).flatMap(project => project.todos.filter(todo => !todo.done).map(todo => ({ ...todo, projectId: project.id, projectName: project.name }))).slice(0, ASSISTANT_LIST_LIMIT);
     return { at, timeZone: this.engine.config?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
       unfinished, recent, upcoming, pending, commitments,
-      briefing: `${unfinished.length} unfinished requests. ${recent.length} completed today. ${upcoming.length} upcoming scheduled tasks. ${pending.length} results waiting for delivery. ${EXTERNAL_SOURCE_NOTICE}`,
+      briefing: `${unfinished.length} unfinished requests. ${recent.length} finished recently. ${waiting ? `${waiting} finished results waiting for you. ` : ''}${upcoming.length} upcoming scheduled tasks. ${pending.length} results waiting for delivery. ${EXTERNAL_SOURCE_NOTICE}`,
       externalSources: { status: 'not_checked', notice: EXTERNAL_SOURCE_NOTICE } };
+  }
+  acknowledge({ taskId } = {}) {
+    const task = this.tasks.acknowledge(taskId);
+    if (!task) throw new Error('This finished request is no longer available.');
+    this.engine.emit({ type: ASSISTANT_CHANGED, taskId });
+    return true;
   }
   async resume({ id, taskId, surface = 'desktop', attachments = null } = {}) {
     if (!this.engine.teammates.find(id)) throw new Error('This conversation is no longer available.');

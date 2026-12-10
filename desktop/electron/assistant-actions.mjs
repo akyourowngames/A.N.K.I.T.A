@@ -7,6 +7,7 @@ export async function runAssistantAction({ engine, action, payload = {} }) {
     case ASSISTANT_ACTIONS.today: return { ...assistant.today(), memories: assistant.memoryList(), routines: await assistant.routineList() };
     case ASSISTANT_ACTIONS.resume: return assistant.resume(payload);
     case ASSISTANT_ACTIONS.resolve: return assistant.resolve(payload);
+    case ASSISTANT_ACTIONS.acknowledge: return assistant.acknowledge(payload);
     case ASSISTANT_ACTIONS.memoryList: return assistant.memoryList(payload);
     case ASSISTANT_ACTIONS.memorySave: return assistant.memorySave(payload);
     case ASSISTANT_ACTIONS.memoryForget: return assistant.memoryForget(payload);

@@ -29,7 +29,7 @@ function TaskCard({ task, owner, busy, run, onOpen, onTeach }: {
     <h3>{task.goal}</h3>
     {task.error && <p className="today-error" role="alert">{task.error}</p>}
     <div className="today-task-actions">
-      <button type="button" onClick={() => onOpen(task.ownerId)}><Icon name="chat" size={13} /> Open conversation</button>
+      <button type="button" onClick={() => { if (task.status === 'completed') void run(ASSISTANT_ACTIONS.acknowledge, { taskId: task.id }); onOpen(task.ownerId); }}><Icon name="chat" size={13} /> Open conversation</button>
       {task.status === 'completed' && !task.error && <button type="button" onClick={() => onTeach(task)}><Icon name="sparkle" size={13} /> Save as routine</button>}
       {RESUMABLE_TASK_STATES.includes(task.status) && <button type="button" className="button-primary" disabled={busy} onClick={() => void run(ASSISTANT_ACTIONS.resume, { id: task.ownerId, taskId: task.id }).then(ok => { if (ok) onOpen(task.ownerId); })}><Icon name="play" size={13} /> Continue request</button>}
     </div>

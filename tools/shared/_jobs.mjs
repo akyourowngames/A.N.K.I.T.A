@@ -45,6 +45,17 @@ export function jobSnapshot(job, args = {}) {
     const lines = clamp(args.tail, 20, 1, 1000);
     const text = job.out.recent.toString('utf8');
     const tail = text.replace(/\n$/, '').split('\n').slice(-lines).join('\n') + (text.endsWith('\n') ? '\n' : '');
+    // Once the stream rolled over, the first lines are the diagnosis. Serve a
+    // head-plus-tail excerpt instead of a tail that hides how the job started.
+    const headBytes = job.out.head?.length || 0;
+    if (job.out.total > job.out.recent.length && headBytes > 0 &&
+      job.out.total > headBytes + job.out.recent.length) {
+      const headText = job.out.head.toString('utf8');
+      const head = headText.replace(/\n$/, '').split('\n').slice(0, lines).join('\n') + (headText.endsWith('\n') ? '\n' : '');
+      const omitted = job.out.total - headBytes - job.out.recent.length;
+      return { ...jobInfo(job), output: `${head}\n[${omitted} bytes omitted between the start and end of this output]\n${tail}`,
+        offset: 0, next_offset: job.out.total, dropped: omitted, more: false, head_included: true };
+    }
     since = job.out.total - Buffer.byteLength(tail);
   }
   const read = job.out.read(since, clamp(args.max_bytes, 16384, 256, 65536));
@@ -52,11 +63,21 @@ export function jobSnapshot(job, args = {}) {
   return { ...jobInfo(job), ...read };
 }
 export const JOB_TAIL_CHARS = 2000; // Recent output carried in completion notices; full output stays on the job.
-export function jobTail(job, chars = JOB_TAIL_CHARS) {
-  try { return job?.out?.recent ? job.out.recent.toString('utf8').slice(-chars) : ''; } catch { return ''; }
+const JOB_NOTICE_HEAD_CHARS = 400; // Completion notices: enough of the first lines to diagnose, bounded like the tail.
+export function jobHeadTail(job, chars = JOB_TAIL_CHARS) {
+  try {
+    const out = job?.out;
+    if (!out?.recent) return '';
+    const tail = out.recent.toString('utf8').slice(-chars);
+    const headBytes = out.head?.length || 0;
+    if (!headBytes || out.total <= headBytes + out.recent.length) return tail;
+    const head = out.head.toString('utf8').slice(0, Math.min(JOB_NOTICE_HEAD_CHARS, Math.max(120, Math.floor(chars / 4))));
+    return `${head}\n[…]\n${tail.slice(-(chars - head.length))}`;
+  } catch { return ''; }
 }
+export function jobTail(job, chars = JOB_TAIL_CHARS) { return jobHeadTail(job, chars); }
 export function notifyJob(ctx, event, job) {
-  try { ctx.state?.onJobEvent?.({ event, background: !!job.background, tail: jobTail(job), ...jobInfo(job) }); } catch {}
+  try { ctx.state?.onJobEvent?.({ event, background: !!job.background, tail: jobHeadTail(job), ...jobInfo(job) }); } catch {}
 }
 export function waitForExit(job, timeoutMs = 5000, signal) {
   if (!job || job.done) return Promise.resolve(true);

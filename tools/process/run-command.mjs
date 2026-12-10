@@ -4,6 +4,7 @@ import { JobOutput, clamp, jobsOf, jobSnapshot, notifyJob, waitForExit } from '.
 import { audit } from '../shared/_audit.mjs';
 import { killTree } from '../shared/_job-tree.mjs';
 import { spawnWindowsJob } from '../shared/_job-launcher.mjs';
+import { linuxScopeSupport, scopeLaunch, scopeUnitName, stopScope } from '../shared/_linux-scope.mjs';
 export { waitForExit } from '../shared/_jobs.mjs';
 export { killTree } from '../shared/_job-tree.mjs';
 
@@ -47,9 +48,17 @@ export async function run(args, ctx = {}) {
   const windows = process.platform === 'win32';
   try {
     const commandArgs = argvFor(args.command);
+    // On Linux with a user systemd manager, each job owns a cgroup so Stop can
+    // also kill setsid grandchildren that left the process tree.
+    const scopeUnit = windows ? null : (linuxScopeSupport() ? scopeUnitName(process.pid, id) : null);
+    const launch = scopeUnit ? scopeLaunch(POSIX_SHELL, commandArgs, scopeUnit) : { command: POSIX_SHELL, args: commandArgs };
     child = windows
       ? spawnWindowsJob(commandArgs, { cwd, env })
-      : spawn(POSIX_SHELL, commandArgs, { cwd, env, windowsHide: true, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      : spawn(launch.command, launch.args, { cwd, env, windowsHide: true, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    if (scopeUnit) {
+      const processGroupKill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} };
+      child.terminateTree = async () => { stopScope(scopeUnit); processGroupKill(); };
+    }
   }
   catch (err) { return `Error: failed to spawn: ${err.message}`; }
   const job = { id, command: args.command, cwd, child, out: new JobOutput(clamp(args.max_output_bytes, 65536, 1024, 4 * 1024 * 1024)),

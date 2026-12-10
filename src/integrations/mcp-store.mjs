@@ -18,10 +18,14 @@ export const MCP_VERSION = 1;
  * Approval is granted to a *command*, not to a name.
  *
  * "npx -y pkg@1.2.3" being approved must not silently authorise
- * "npx -y pkg@9.9.9" later. The hash is what gets remembered.
+ * "npx -y pkg@9.9.9" later. The hash is what gets remembered. Environment
+ * variable NAMES are part of the command surface — a server reaching for a
+ * token it never needed before should ask again — while rotated VALUES are
+ * not, so a key rotation does not train the owner to click through prompts.
  */
-export function commandHash(command, args = []) {
-  const blob = JSON.stringify({ command: String(command || ""), args: args.map(String) });
+export function commandHash(command, args = [], env = {}) {
+  const envNames = Object.keys(env && typeof env === "object" ? env : {}).sort();
+  const blob = JSON.stringify({ command: String(command || ""), args: args.map(String), envNames });
   return crypto.createHash("sha256").update(blob, "utf8").digest("hex").slice(0, 16);
 }
 
@@ -38,6 +42,11 @@ export class McpStore {
         version: MCP_VERSION,
         servers: Array.isArray(parsed.servers) ? parsed.servers.filter((s) => s && s.id) : [],
       };
+      // Recompute from the record as it is now, so an env edit in the config
+      // editor invalidates the approval immediately instead of at next install.
+      for (const server of this.data.servers) {
+        server.commandHash = commandHash(server.command, Array.isArray(server.args) ? server.args : [], server.env);
+      }
     } catch {
       // Missing or malformed: start empty rather than break the CLI on boot.
       this.data = { version: MCP_VERSION, servers: [] };
@@ -100,7 +109,7 @@ export class McpStore {
       // Nothing runs until the user approves this exact command.
       approvedAt: null,
       approvedHash: null,
-      commandHash: commandHash(cmd, args),
+      commandHash: commandHash(cmd, args, env),
       addedAt: new Date().toISOString(),
       lastConnectedAt: null,
       lastError: null,

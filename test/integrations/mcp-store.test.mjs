@@ -61,6 +61,36 @@ test('approval is bound to the command, not the server name', (t) => {
   assert.notEqual(commandHash('python', ['s.py']), commandHash('python', ['other.py']));
 });
 
+test('approval follows env variable names, not rotated values, and recomputes on load', () => {
+  const file = path.join(SANDBOX, 'env-approval.json');
+  const save = servers => fs.writeFileSync(file, JSON.stringify({ version: MCP_VERSION, servers }));
+  const load = () => new McpStore(file).load();
+  const store = load();
+  const rec = store.add({ name: 'env-guarded', command: 'npx', args: ['-y', 'thing'], env: { API_TOKEN: 'old-secret' } });
+  store.markApproved(rec.id);
+  assert.equal(load().isApproved(load().find('env-guarded')), true);
+
+  // A rotated value under the same name is still the same command surface.
+  assert.equal(commandHash('npx', ['-y', 'thing'], { API_TOKEN: 'new-secret' }), rec.commandHash);
+  // A new variable name is the change worth a prompt: the server may reach for a token it never needed.
+  assert.notEqual(commandHash('npx', ['-y', 'thing'], { API_TOKEN: 'old-secret', ADMIN_TOKEN: 'x' }), rec.commandHash);
+
+  // Editing the config file directly is picked up on the next load, not at next install.
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.servers.find(server => server.id === 'env-guarded').env = { API_TOKEN: 'rotated', ADMIN_TOKEN: 'x' };
+  save(saved.servers);
+  const afterNames = load();
+  assert.equal(afterNames.isApproved(afterNames.find('env-guarded')), false, 'a new env name invalidates the approval on load');
+
+  // Re-approve the new shape, then rotate only a value: approval must survive.
+  afterNames.markApproved('env-guarded');
+  const rotated = JSON.parse(fs.readFileSync(file, 'utf8'));
+  rotated.servers.find(server => server.id === 'env-guarded').env = { API_TOKEN: 'rotated-again', ADMIN_TOKEN: 'x' };
+  save(rotated.servers);
+  const afterValue = load();
+  assert.equal(afterValue.isApproved(afterValue.find('env-guarded')), true, 'a rotated value under the same names keeps the approval');
+});
+
 test('enable, disable and remove persist', (t) => {
   const s = newStore(t);
   s.add({ name: 'one', command: 'python' });

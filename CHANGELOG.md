@@ -7,6 +7,8 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+- **Review triage fixes (11).** Startup profiling keeps the slowest entry per kind with a 32-per-kind default cap and a global ceiling, rejects typo'd kinds loudly, and marks stale numbers instead of dropping them. MCP approval hashes env variable names (not rotated values) and recomputes on load. Live job reads serve head-plus-tail once output rolls over, and Linux jobs run in a per-job user cgroup so Stop kills setsid grandchildren. The task lock is a fail-fast claim per contender with recorded process start times (recycled PIDs are ignored), its contention test now proves overlap, and prune records zombie folders instead of swallowing ENOTEMPTY. Today keeps finished-but-unseen results past midnight until the owner opens them.
+
 - **Voice results no longer fail on a slow evidence check.** The spoken-result check now has a longer bounded timeout, more output headroom for reasoning-backed planners, and one retry after a timeout, rate limit or network blip; a malformed verdict still fails closed. This removes the frequent "voice result check was unavailable" failures on slower providers.
 
 - **Voice request service follows your default provider.** Settings → Voice now offers **Use your default provider** (the out-of-box choice), which reuses whichever provider and model are default for chat. Baseten remains selectable as a dedicated planner, and OpenAI-compatible still accepts any endpoint, key and model.

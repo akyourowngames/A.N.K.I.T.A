@@ -73,3 +73,20 @@ test('desktop startup report uses the same live measurements', async () => {
   assert.equal(typeof DesktopEngine.prototype.getStartupProfile, 'function');
   assert.match(DesktopEngine.prototype.getStartupProfile.call({}), /Startup timings/);
 });
+
+test('per-kind caps keep the slowest entry, reject typo kinds, and mark stale rows', async () => {
+  const { StartupProfile, PROFILE_KINDS } = await api();
+  let now = 0, wall = 1000;
+  const profile = new StartupProfile({ now: () => now, wallNow: () => wall, limit: 8, perKindLimit: 2 });
+  now = 30; profile.finish('plugin', 'slow-plugin', 0, 'ready');
+  now = 5; profile.finish('plugin', 'fast-a', 0, 'ready');
+  now = 6; profile.finish('plugin', 'fast-b', 0, 'ready');
+  const plugins = profile.snapshot().filter(record => record.kind === 'plugin');
+  assert.equal(plugins.length, 2);
+  assert.ok(plugins.some(record => record.name === 'slow-plugin'), 'a slow plugin is never pushed out by fast entries');
+  assert.deepEqual(PROFILE_KINDS, ['plugin', 'skill']);
+  assert.throws(() => profile.finish('skil', 'typo', 0, 'ready'), /Unknown startup profile kind/);
+  wall += 11 * 60 * 1000;
+  assert.equal(profile.snapshot().find(record => record.name === 'slow-plugin')?.stale, true, 'age is visible, not silently dropped');
+  assert.match(profile.format(), /slow-plugin.*stale/);
+});

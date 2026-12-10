@@ -1,50 +1,67 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 const PRIVATE_MODE = 0o600; // POSIX owner-only files; platform ACLs remain authoritative.
-const WRITER_PATTERN = /^(\.writer-(\d+)-([a-f0-9-]+))\.(?:choosing|json)$/; // Each contender owns unique publication paths for its lifetime.
+const CLAIM_PATTERN = /^(\.writer-(\d+)-([a-f0-9-]+))\.json$/; // One claim per contender, named for its process.
 const LEGACY_LOCK = '.write.lock'; // Never reclaim the unsafe compare/unlink protocol while an old writer might exist.
 const BUSY = 'Assistant task checkpoint is busy; retry shortly.';
+const START_TIME_TOLERANCE_MS = 2000; // Milliseconds: the same process start reported by two probes may differ slightly.
+const KILL_WINDOW_MS = 2000; // Milliseconds: bound an OS probe so a lock never hangs the caller.
 
-/** A nonblocking Lamport bakery lock. Dead contenders are ignored, never unlinked.
- * Publishing "choosing" before selecting a ticket prevents a new writer from
- * overtaking an observed contender. A collision fails closed instead of waiting
- * in the main process. Every writer removes only its own UUID-named marker.
+let ticksPerSecond;
+function clockTicks() {
+  if (ticksPerSecond) return ticksPerSecond;
+  try { ticksPerSecond = Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8', timeout: KILL_WINDOW_MS }).trim()) || 100; }
+  catch { ticksPerSecond = 100; } // Linux USER_HZ default; only ever compared against itself on the same machine.
+  return ticksPerSecond;
+}
+
+/** OS process start time in epoch milliseconds, or null where no cheap probe exists. */
+export function processStartedAt(pid) {
+  try {
+    if (process.platform === 'linux') {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      const startTicks = Number(fields[19]); // Overall field 22: starttime since boot.
+      const boot = Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))?.[1]);
+      if (!Number.isSafeInteger(startTicks) || !Number.isSafeInteger(boot)) return null;
+      return boot * 1000 + (startTicks * 1000) / clockTicks();
+    }
+    if (process.platform === 'darwin') {
+      return Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: KILL_WINDOW_MS }).trim()) || null;
+    }
+  } catch { /* A missing process or probe is liveness-unknown, never proof of death. */ }
+  return null; // Windows: liveness only, documented in the report.
+}
+
+/** A fail-fast exclusive lock: one claim file per contender, no ticket queue, and
+ * recycled PIDs are told apart from the writer by the recorded process start time.
  */
-export function acquireTaskLock(folder, isProcessAlive) {
+export function acquireTaskLock(folder, isProcessAlive, { osStartedAt = processStartedAt, startedAt = Date.now() } = {}) {
   if (fs.existsSync(path.join(folder, LEGACY_LOCK))) throw new Error('A legacy assistant checkpoint lock needs review before continuing.');
   const nonce = randomUUID(), base = `.writer-${process.pid}-${nonce}`;
-  const marker = path.join(folder, base + '.json'), choosing = path.join(folder, base + '.choosing');
-  const readLive = () => [...new Set(fs.readdirSync(folder).map(name => WRITER_PATTERN.exec(name)?.[1]).filter(Boolean))].flatMap(name => {
-    const match = WRITER_PATTERN.exec(name + '.json');
-    if (name === base || !isProcessAlive(Number(match[2]))) return [];
-    if (fs.existsSync(path.join(folder, name + '.choosing'))) return [{ choosing: true, ticket: 0, nonce: match[3] }];
-    const file = path.join(folder, name + '.json');
-    try {
-      const stat = fs.lstatSync(file);
-      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(BUSY);
-      let value;
-      try { value = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { if (error.code === 'ENOENT') return []; throw new Error(BUSY); }
-      if (!Number.isSafeInteger(value.ticket) || value.ticket <= 0) throw new Error(BUSY);
-      return [{ choosing: false, ticket: value.ticket, nonce: match[3] }];
-    } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  });
-  let fd;
+  const claim = path.join(folder, base + '.json');
+  const selfStartedAt = osStartedAt(process.pid) ?? null;
+  const release = () => { try { fs.unlinkSync(claim); } catch (error) { if (error.code !== 'ENOENT') throw error; } };
+  // Publish before scanning, so two starters collide instead of both passing.
+  fs.writeFileSync(claim, JSON.stringify({ startedAt, processStartedAt: selfStartedAt }), { flag: 'wx', mode: PRIVATE_MODE });
   try {
-    fd = fs.openSync(choosing, 'wx', PRIVATE_MODE); fs.closeSync(fd); fd = undefined;
-    const ticket = Math.max(0, ...readLive().map(other => other.ticket)) + 1;
-    if (!Number.isSafeInteger(ticket)) throw new Error(BUSY);
-    // Publish the immutable ticket before removing choosing. No replacement
-    // rename is needed while another Windows process may be reading a marker.
-    fs.writeFileSync(marker, JSON.stringify({ ticket }), { flag: 'wx', mode: PRIVATE_MODE });
-    fs.unlinkSync(choosing);
-    if (readLive().some(other => other.choosing || other.ticket < ticket || (other.ticket === ticket && other.nonce < nonce))) throw new Error(BUSY);
-    return () => fs.unlinkSync(marker);
-  } catch (error) {
-    if (fd !== undefined) fs.closeSync(fd);
-    try { fs.unlinkSync(choosing); } catch (cleanup) { if (cleanup.code !== 'ENOENT') throw cleanup; }
-    try { fs.unlinkSync(marker); } catch (cleanup) { if (cleanup.code !== 'ENOENT') throw cleanup; }
-    throw error;
-  }
+    for (const name of fs.readdirSync(folder)) {
+      const match = CLAIM_PATTERN.exec(name);
+      if (!match || match[1] === base) continue;
+      const pid = Number(match[2]);
+      if (!isProcessAlive(pid)) continue; // A dead contender is ignored, never unlinked.
+      const file = path.join(folder, match[1] + '.json');
+      let value;
+      try { value = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { if (error.code === 'ENOENT') continue; throw new Error(BUSY); }
+      const claimedStart = Number.isFinite(value?.processStartedAt) ? value.processStartedAt : null;
+      const actualStart = claimedStart === null ? null : osStartedAt(pid);
+      // A live PID whose start time differs is a recycled number, not the writer.
+      if (claimedStart !== null && actualStart !== null && Math.abs(actualStart - claimedStart) > START_TIME_TOLERANCE_MS) continue;
+      throw new Error(BUSY);
+    }
+    return release;
+  } catch (error) { release(); throw error; }
 }
