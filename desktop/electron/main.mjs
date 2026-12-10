@@ -20,6 +20,7 @@ import { CompanionCapture } from './companion-capture.mjs';
 import { PhonePairing } from './phone-pairing.mjs';
 import { PhoneCalls } from './phone-calls.mjs';
 import { VideoCapture } from './video-capture.mjs';
+import { CallAudio } from './call-audio.mjs';
 import { CALL_ACTIONS } from '../shared/calls.mjs';
 import { PHONE_PAIRING_ACTIONS, PAIRING_CONFIG_FILE, PAIRING_DEVICES_FILE } from '../shared/phone-pairing.mjs';
 import { BACKGROUND_TASK_ACTIONS } from '../shared/background-task.mjs';
@@ -446,6 +447,8 @@ function createWindow() {
       capture: new VideoCapture(),
       hasPhone: () => Boolean(phonePairing?.snapshot()?.devices?.length),
       push: { notifyCall: payload => phonePairing?.push?.notifyCall?.(payload) },
+      createAudio: ({ call, sendSignal, onState }) => new CallAudio({ engine, getConfig: () => engine?.config || {},
+        threadId: call.threadId, sendSignal, onState }),
       emit: event => sendToWindows(event),
     });
   }

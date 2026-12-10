@@ -7,6 +7,9 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+- **Ankita Call part 2 (duplex voice).** Accepting a call now starts a real WebRTC audio leg (PCMU) over the same pinned bridge: the desktop answers the phone's offer through `calls/signal`, decodes µ-law audio, closes a spoken turn after 650 ms of quiet, runs it through the normal conversation with Sarvam speech-to-text, and streams the Sarvam reply back as paced 20 ms RTP frames. Speaking over a reply stops it (barge-in). Audio lives in memory; the only file is a short-lived WAV for the existing STT path, removed immediately. Requires werift on the desktop and react-native-webrtc on the phone.
+
+
 - **Ankita Call (ring + eyes).** The desktop can ring a paired phone over the existing LAN bridge with a full-screen incoming-call notification, custom ringtone and vibration, and the phone polls `calls/current` in the foreground. Answering starts a live call view: the phone shows the laptop camera (switchable to the screen), the desktop shows a calm call strip with the phone's shared snapshots, and a `call_phone` tool lets Ankita start the call with approval. Frames stay in memory on the local network and stop on hang-up, phone disconnect or a 30-minute cap. Duplex voice lands in the next PR.
 
 

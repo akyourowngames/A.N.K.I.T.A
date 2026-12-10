@@ -37,12 +37,14 @@ export const CALL_RING_TTL_MS = 45000; // Milliseconds a ringing call waits befo
 export const CALL_ACTIVE_MAX_MS = 30 * 60 * 1000; // Milliseconds: hard cap on one active call, independent of use.
 export const CALL_MESSAGE_CHARS = 240; // Characters shown on the phone ring screen under the caller name.
 export const CALL_FRAME_MIN_INTERVAL_MS = 1200; // Milliseconds between accepted phone frames, so uploads stay bounded.
+export const CALL_SIGNAL_BYTES = 64 * 1024; // Bytes per WebRTC offer/answer/ICE payload; an SDP fits comfortably.
+export const CALL_SIGNAL_ENTRIES = 128; // Retained signals per call, so a stale poller cannot grow memory.
 
 // Additive browser continuity contract; native v1 {version,prompt} stays valid.
 export const PHONE_CLIENT_ROOT = `${PHONE_PAIRING_ROOT}/phone`;
 export const PHONE_ROUTES = Object.freeze({ pair: `${PHONE_PAIRING_ROOT}/pair`, revoke: `${PHONE_PAIRING_ROOT}/pair/revoke`, capabilities: `${PHONE_PAIRING_ROOT}/capabilities`, runs: `${PHONE_PAIRING_ROOT}/runs`, history: `${PHONE_PAIRING_ROOT}/history`, tasks: `${PHONE_PAIRING_ROOT}/tasks`, context: `${PHONE_PAIRING_ROOT}/context`, sessions: `${PHONE_PAIRING_ROOT}/sessions`, push: `${PHONE_PAIRING_ROOT}/push`, pushRegister: `${PHONE_PAIRING_ROOT}/push/register`,
   callsCurrent: `${PHONE_PAIRING_ROOT}/calls/current`, callAccept: `${PHONE_PAIRING_ROOT}/calls/accept`, callDecline: `${PHONE_PAIRING_ROOT}/calls/decline`,
-  callEnd: `${PHONE_PAIRING_ROOT}/calls/end`, callSource: `${PHONE_PAIRING_ROOT}/calls/source`, callFrame: `${PHONE_PAIRING_ROOT}/calls/frame`, callSee: `${PHONE_PAIRING_ROOT}/calls/see` });
+  callEnd: `${PHONE_PAIRING_ROOT}/calls/end`, callSource: `${PHONE_PAIRING_ROOT}/calls/source`, callFrame: `${PHONE_PAIRING_ROOT}/calls/frame`, callSee: `${PHONE_PAIRING_ROOT}/calls/see`, callSignal: `${PHONE_PAIRING_ROOT}/calls/signal` });
 export const PHONE_HISTORY_LIMIT = 40; // Visible user/assistant messages, never raw tools or hidden history.
 export const PHONE_HISTORY_CHARS = 24000; // Total excerpt characters returned per history request.
 export const PHONE_TASK_LIMIT = 30; // Most recent tasks in the assigned conversation.

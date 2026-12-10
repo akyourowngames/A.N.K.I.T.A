@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { CALL_RING_TTL_MS, CALL_ACTIVE_MAX_MS, CALL_MESSAGE_CHARS, CALL_FRAME_BYTES, CALL_FRAME_MIN_INTERVAL_MS } from '../shared/phone-pairing.mjs';
 import { CALL_EVENT, CALL_SOURCES } from '../shared/calls.mjs';
+import { CALL_SIGNAL_ENTRIES } from '../shared/phone-pairing.mjs';
 
 const JPEG_PREFIX = 'data:image/jpeg;base64,';
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -12,9 +13,9 @@ const SOURCES = new Set(CALL_SOURCES);
  * live frames and send its own snapshots back. No frame ever touches disk.
  */
 export class PhoneCalls {
-  constructor({ engine, capture = null, push = null, hasPhone = null, emit = () => {}, now = Date.now, ids = randomUUID, ringTtlMs = CALL_RING_TTL_MS, activeMaxMs = CALL_ACTIVE_MAX_MS } = {}) {
+  constructor({ engine, capture = null, push = null, hasPhone = null, createAudio = null, emit = () => {}, now = Date.now, ids = randomUUID, ringTtlMs = CALL_RING_TTL_MS, activeMaxMs = CALL_ACTIVE_MAX_MS } = {}) {
     this.engine = engine; this.capture = capture; this.push = push && typeof push === 'object' ? push : null;
-    this.hasPhone = hasPhone;
+    this.hasPhone = hasPhone; this.createAudio = createAudio; this.audio = null; this.audioState = 'off'; this.signals = []; this.signalSeq = 0;
     this.emit = emit; this.now = now; this.ids = ids; this.ringTtlMs = ringTtlMs; this.activeMaxMs = activeMaxMs;
     this.call = null; this.ringTimer = null; this.capTimer = null;
   }
@@ -28,9 +29,10 @@ export class PhoneCalls {
   }
   viewerState() {
     const call = this.call;
-    if (!call) return { id: null, phase: 'idle', threadId: null, threadName: '', message: '', source: 'camera', startedAt: 0, phoneFrameAt: 0, videoReady: false };
+    if (!call) return { id: null, phase: 'idle', threadId: null, threadName: '', message: '', source: 'camera', startedAt: 0, phoneFrameAt: 0, videoReady: false, audio: 'off' };
     return { id: call.id, phase: call.phase, threadId: call.threadId, threadName: call.threadName, message: call.message,
-      source: call.source, startedAt: call.startedAt, phoneFrameAt: call.phoneFrameAt || 0, videoReady: call.videoReady === true };
+      source: call.source, startedAt: call.startedAt, phoneFrameAt: call.phoneFrameAt || 0, videoReady: call.videoReady === true,
+      audio: this.audioState };
   }
   #clearTimers() { clearTimeout(this.ringTimer); this.ringTimer = null; clearTimeout(this.capTimer); this.capTimer = null; }
   async #stopCapture() {
@@ -56,6 +58,7 @@ export class PhoneCalls {
     const call = this.#requireCall();
     if (call.phase !== 'ringing') throw Object.assign(new Error('This call is not ringing.'), { status: 409 });
     call.phase = 'active'; call.acceptedAt = this.now(); call.deviceId = device?.id || null;
+    this.audioState = 'waiting'; this.signals = []; this.signalSeq = 0;
     clearTimeout(this.ringTimer); this.ringTimer = null;
     this.capTimer = setTimeout(() => { void this.end('time-limit'); }, this.activeMaxMs);
     this.capTimer.unref?.();
@@ -74,6 +77,8 @@ export class PhoneCalls {
     const call = this.call;
     if (!call) return this.viewerState();
     this.#clearTimers();
+    await this.audio?.close?.().catch(() => {});
+    this.audio = null; this.audioState = 'off'; this.signals = [];
     await this.#stopCapture();
     this.call = null;
     this.#publish({ endedReason: String(reason || 'ended').slice(0, 40) });
@@ -108,6 +113,30 @@ export class PhoneCalls {
     call.phoneFrame = bytes; call.phoneFrameAt = at;
     this.#publish({ phoneFrame: `${JPEG_PREFIX}${raw}` });
     return { at };
+  }
+  /** Phone → desktop WebRTC signaling; the first offer starts the audio leg. */
+  async signal(device, { kind, payload } = {}) {
+    const call = this.#requireActive(device);
+    if (!['offer', 'ice'].includes(kind)) throw new Error('Unsupported call signal.');
+    if (kind === 'offer' && !payload?.sdp) throw new Error('The call offer is missing.');
+    if (!this.audio && kind === 'offer' && this.createAudio) {
+      this.audio = this.createAudio({ call: { ...this.call }, sendSignal: (signalKind, signalPayload) => this.#queueSignal(signalKind, signalPayload),
+        onState: state => { this.audioState = String(state || 'off').slice(0, 24); this.#publish(); } });
+    }
+    if (!this.audio) throw Object.assign(new Error('Call audio is not ready on this computer.'), { status: 503 });
+    const result = await this.audio.signal(kind, payload);
+    return { ...result, call: this.viewerState() };
+  }
+  #queueSignal(kind, payload) {
+    if (!this.call || !this.audio) return;
+    this.signalSeq += 1;
+    this.signals.push({ n: this.signalSeq, kind, payload });
+    if (this.signals.length > CALL_SIGNAL_ENTRIES) this.signals = this.signals.slice(-CALL_SIGNAL_ENTRIES);
+  }
+  pollSignals(device, after = 0) {
+    this.#requireActive(device);
+    const cursor = Number.isSafeInteger(after) && after >= 0 ? after : 0;
+    return { signals: this.signals.filter(item => item.n > cursor), cursor: this.signalSeq };
   }
   deviceGone(deviceId) {
     if (this.call && this.call.deviceId === deviceId) void this.end('phone-disconnected');
