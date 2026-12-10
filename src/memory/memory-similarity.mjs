@@ -123,12 +123,17 @@ export async function findSimilar(text, facts, {
   return { fact: null, score: best.score, kind: null };
 }
 
-/** True when a fact has not been touched within the stale window. */
+/** The confirmation clock: the last user-facing statement about a fact, never mere use. */
+export function confirmationDate(fact) {
+  return fact?.lastConfirmedAt || fact?.updatedAt || fact?.createdAt || '';
+}
+
+/** True when a fact has not been confirmed within the stale window. */
 export function isStale(fact, { staleDays, now = Date.now() } = {}) {
   if (!fact || fact.always === true) return false; // Pins are deliberate and permanent.
   const days = Number(staleDays);
   if (!Number.isFinite(days) || days <= 0) return false;
-  const at = Date.parse(fact.lastRecalledAt || fact.updatedAt || fact.createdAt || '');
+  const at = Date.parse(confirmationDate(fact));
   if (!Number.isFinite(at)) return false;
   return now - at > days * MILLISECONDS_PER_DAY;
 }
@@ -141,7 +146,7 @@ export function effectiveConfidence(fact, { staleDays, now = Date.now() } = {}) 
   if (!fact || fact.always === true) return stored;
   const days = Number(staleDays);
   if (!Number.isFinite(days) || days <= 0) return stored;
-  const at = Date.parse(fact.lastRecalledAt || fact.updatedAt || fact.createdAt || '');
+  const at = Date.parse(confirmationDate(fact));
   if (!Number.isFinite(at)) return stored;
   const ageDays = Math.max(0, (now - at) / MILLISECONDS_PER_DAY);
   if (ageDays <= days) return stored;

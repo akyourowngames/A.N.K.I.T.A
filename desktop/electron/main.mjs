@@ -470,6 +470,8 @@ function createWindow() {
       file: path.join(app.getPath('userData'), 'heartbeat.json'),
       version: app.getVersion(),
       platform: process.platform,
+      // Optional HTTPS proxy so Supabase sees the proxy's IP, never this client's.
+      proxyUrl: process.env.ANKITA_HEARTBEAT_URL || '',
     });
   }, 6000);
 }

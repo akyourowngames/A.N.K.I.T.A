@@ -133,3 +133,19 @@ test('the retired opt-in setting is removed when settings are next saved', t => 
   store.update({ username: 'Test owner' });
   assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(file, 'utf8')).settings, 'usageHeartbeat'), false);
 });
+
+test('a proxy receives the four fields and the client sends no Supabase credentials', async t => {
+  const { calls, fetchImpl } = capturingFetch();
+  const sent = await sendHeartbeat({ file: tempFile(t, 'proxy'), proxyUrl: 'https://proxy.example/api/heartbeats', version: '2.8.0', fetchImpl });
+  assert.equal(sent, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://proxy.example/api/heartbeats');
+  assert.deepEqual(Object.keys(calls[0].options.headers).sort(), ['Content-Type', 'Prefer']);
+  const body = JSON.parse(calls[0].options.body);
+  assert.deepEqual(Object.keys(body).sort(), ['app_version', 'day', 'install_id_hash', 'platform']);
+  assert.equal(await sendHeartbeat({ file: tempFile(t, 'proxy-bad'), proxyUrl: 'http://example.com/api', version: '2.8.0', fetchImpl }), false,
+    'a non-loopback http proxy is refused');
+  assert.equal(calls.length, 1, 'an invalid proxy URL sends nothing at all');
+  assert.equal(await sendHeartbeat({ file: tempFile(t, 'proxy-local'), proxyUrl: 'http://127.0.0.1:8787/hb', version: '2.8.0', fetchImpl }), true,
+    'loopback http is allowed for local development');
+});

@@ -7,8 +7,9 @@ export type VoiceState = { sessionId: string | null; threadId: string | null; ac
   error: string | null; microphone: string; wakeCue: number; revision: number; bargeIn: boolean;
   delivery: { mode: 'pending' | 'streaming' | 'buffered' | 'cached'; fallback: '' | 'provider' | 'runtime'; firstChunkMs: number | null };
   speech: { turn: number; speaking: boolean; reports: VoiceSpeechReport[] } };
+export type VoiceNarrationStats = { attempted: number; delivered: number; timeout: number; length: number; repeat: number; empty: number; http: number; requestError: number; aborted: number };
 export type VoiceStatus = { state: VoiceState; ready: boolean; issues: string[]; microphones: { name: string; alt?: string }[]; microphone: string;
-  outputs?: { id: string; name: string }[]; defaultOutput?: string; outputDevice?: string };
+  outputs?: { id: string; name: string }[]; defaultOutput?: string; outputDevice?: string; narration?: VoiceNarrationStats };
 export const VOICE_EVENT: 'voice-state';
 export const DEFAULT_DESKTOP_VOICE_PROVIDER: string;
 export const VOICE_DEFAULT_PROVIDER: string;

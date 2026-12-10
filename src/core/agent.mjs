@@ -31,6 +31,8 @@ import { providerError, responseError, assertCompleteGeneration, emptyResponseEr
 import { loadSkills, skillPromptLines, activeAutomaticSkills } from './skills.mjs';
 import { SKILL_MANAGER_TOOL, SKILL_MANAGER_CATEGORY } from '../skills/manager.mjs';
 import { isToolFailure, verdictFor, verificationFooter } from './verify.mjs';
+import { startupProfile } from './startup-profile.mjs';
+import { highImpactEffect, satisfiesReadback, readbackCorrection, readbackUnverifiedFooter } from './readback.mjs';
 import { browserScreenshotImage, MAX_BROWSER_SCREENSHOTS_PER_TURN } from '../../tools/browser/screenshots.mjs';
 import { phoneScreenshotImage, MAX_PHONE_SCREENSHOTS_PER_TURN } from '../../tools/phone/screenshots.mjs';
 import { PHONE_SCREENSHOT_TYPE } from '../integrations/phone-control.mjs';
@@ -1350,7 +1352,12 @@ export class Agent {
   }
 
   async runToolCall(call, parsedArgs) {
-    if (String(call.function.name || '').startsWith('mcp__')) return this.runMcpToolCall(call, parsedArgs);
+    const startedAt = startupProfile.now();
+    if (String(call.function.name || '').startsWith('mcp__')) {
+      const result = await this.runMcpToolCall(call, parsedArgs);
+      startupProfile.firstUse(call.function.name, startedAt, isToolFailure(result) ? 'error' : 'ok');
+      return result;
+    }
     let args;
     try { args = this.parseToolArguments(call, parsedArgs); }
     catch (err) { return `Error: arguments were not valid JSON (${err.message}).`; }
@@ -1358,6 +1365,13 @@ export class Agent {
     noteToolUse(this.turnAudit, name);
     const native = await this.executionHost().execute({ id: call.id, name, arguments: args }, { resultMode: TOOL_RESULT_MODE.api });
     let result = native.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
+    startupProfile.firstUse(name, startedAt, isToolFailure(result) ? 'error' : 'ok');
+    const failed = isToolFailure(result);
+    const effect = highImpactEffect(name, args);
+    if (effect && !failed) this.pendingReadbacks?.set(effect.path, effect);
+      else if (this.pendingReadbacks?.size) {
+      for (const [key, pending] of this.pendingReadbacks) if (satisfiesReadback(pending, name, args, failed)) this.pendingReadbacks.delete(key);
+    }
     const budget = this.config.maxToolChars > 0 ? this.config.maxToolChars : DEFAULT_TOOL_OUTPUT_BYTES;
     const ctx = this.executionHost().currentContext();
     const activeClient = this._activeModelClient || this.client;
@@ -1461,6 +1475,7 @@ export class Agent {
     this.computerObservations = new Map();
     this.ranThisTurn = [];
     this.turnAudit = createTurnAudit({ maxTools: this.config.projectAuditMaxTools, maxFiles: this.config.projectAuditMaxFiles });
+    this.pendingReadbacks = new Map(); this.readbackCorrected = false;
     this.lastJournalFile = null;
     this.browserActionsThisTurn = 0;
     this.browserEvidence = null;
@@ -1662,6 +1677,20 @@ export class Agent {
       this.messages.push(assistant);
 
       if (!toolCalls.length) {
+        // High-impact file effects must be read back before success is claimed.
+        // One correction round; if the model still answers, the reply is marked
+        // unverified rather than silently trusting the receipt.
+        let readbackFooter = '';
+        if (this.pendingReadbacks?.size && !responsePolicy) { // Voice workers keep their semantic completion check.
+          const pending = [...this.pendingReadbacks.values()];
+          if (!this.readbackCorrected) {
+            this.readbackCorrected = true;
+            this.messages.push({ role: 'user', content: readbackCorrection(pending.map(item => item.label)) });
+            continue;
+          }
+          readbackFooter = readbackUnverifiedFooter(pending.map(item => item.label));
+          if (assistant && typeof content === 'string') { content = `${content}${readbackFooter}`; assistant.content = content; }
+        }
         // Blocking/CLI runs continue only once background children report.
         // Desktop detaches them, ends the turn, and is resumed by the engine.
         if (!this.config?.backgroundTasksDetached && this._subagents?.hasPending()) await this._subagents.waitForProgress(this.abort.signal);
@@ -1685,7 +1714,8 @@ export class Agent {
         }
         // The tool model finished the loop; the primary writes the reply.
         if (onToolModel) {
-          const reply = await this.writeReply({ onDelta, onReasoning, onUsage, onMessageStart, onMessageEnd, onMessageReset });
+          let reply = await this.writeReply({ onDelta, onReasoning, onUsage, onMessageStart, onMessageEnd, onMessageReset });
+          if (readbackFooter) reply = `${reply}${readbackFooter}`;
           if (printedProtocol(reply)) {
             this.terminationReason = INVALID_TOOL_PROTOCOL;
             throw toolProtocolFailure(this.config.backgroundJob);

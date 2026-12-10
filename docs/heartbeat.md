@@ -40,9 +40,10 @@ Settings → Privacy.
 - Disclosure: Settings → Privacy in
   `desktop/renderer/src/components/SettingsDialog.tsx` states that reporting
   is required in this build and lists the collected fields.
-- Endpoint: a Supabase table, written to with a plain PostgREST insert —
-  no server code is needed for the app ping. `supabase/heartbeat.sql`
-  creates the table and a private aggregate function for the owner dashboard.
+- Endpoint: a Supabase table. By default the app writes to it with a plain
+  PostgREST insert. A proxy can sit in front instead; see "Proxy (IP privacy)".
+  `supabase/heartbeat.sql` creates the table and a private aggregate function
+  for the owner dashboard.
 - Owner dashboard: `admin/` is a one-page Vercel site. Its server function
   checks a private dashboard key, then calls the aggregate function with a
   server-only Supabase service key. Neither the service key nor raw install
@@ -59,9 +60,30 @@ Settings → Privacy.
   The primary key `(install_id_hash, day)` caps each fake ID at one row a
   day, and the hash means fake rows are indistinguishable from real ones.
   Treat the number as directional — real enough to see growth and which
-  versions people run, not auditable like a payment log. If inflation ever
-  shows up, the fix is a tiny server-side check (e.g. a Vercel function
-  in front of the table), not more data collection.
+  versions people run, not auditable like a payment log. `admin/api/heartbeats.mjs`
+  is that server-side check: strict four-field validation in front of the table.
+
+## Proxy (IP privacy)
+
+Supabase/PostgREST sees the address that connects to it. A proxy makes that
+the proxy's address instead of each user's:
+
+1. Deploy `admin/api/heartbeats.mjs` (it already lives beside the dashboard
+   function; the deploy only needs `SUPABASE_URL` and `SUPABASE_SECRET_KEY`).
+2. Point the desktop at it with the environment variable
+   `ANKITA_HEARTBEAT_URL=https://<your-proxy>/api/heartbeats` for the app
+   process. Only `https://` is accepted, plus `http://` on loopback for local
+   development; any other value means no ping rather than a leaked direct one.
+3. With a proxy configured the client sends **no Supabase endpoint or key at
+   all** — only the four anonymised fields. The proxy adds the service key
+   server-side, rejects unknown fields, methods and oversized bodies, returns
+   no CORS headers, logs neither bodies nor addresses, and treats a duplicate
+   as accepted.
+
+Limits, stated plainly: the proxy removes the IP linkage from the database
+side, but the hosting provider (for example Vercel) still terminates the
+connection and may keep its own request logs. Drop or rotate those logs if
+that linkage matters; the repository cannot enforce it.
 
 ## Setup
 
