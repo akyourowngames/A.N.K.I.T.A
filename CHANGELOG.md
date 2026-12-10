@@ -7,6 +7,8 @@ continuously updated narrative lives in [docs/reference/changelog.md](docs/refer
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-10
+
 - **Voice results no longer fail on a slow evidence check.** The spoken-result check now has a longer bounded timeout, more output headroom for reasoning-backed planners, and one retry after a timeout, rate limit or network blip; a malformed verdict still fails closed. This removes the frequent "voice result check was unavailable" failures on slower providers.
 
 - **Voice request service follows your default provider.** Settings → Voice now offers **Use your default provider** (the out-of-box choice), which reuses whichever provider and model are default for chat. Baseten remains selectable as a dedicated planner, and OpenAI-compatible still accepts any endpoint, key and model.
