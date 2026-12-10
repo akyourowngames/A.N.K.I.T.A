@@ -227,8 +227,8 @@ button, summary { -webkit-app-region: no-drag; }
 .island-call-audio.ok { color: var(--green); }
 .island-call-audio.bad { color: var(--red); }
 .island-call-buttons { display: flex; gap: 8px; flex: none; }
-.island-call-end { background: var(--red); color: #fff; }
-.island-call-end:hover { background: color-mix(in srgb, var(--red) 86%, white 14%); }
+.island-call-end { background: color-mix(in srgb, var(--red) 58%, #350a0e 42%); color: #fff; }
+.island-call-end:hover { background: color-mix(in srgb, var(--red) 70%, #350a0e 30%); }
 /* Voice phase cues on the shell. Standby breathes slowly (available, not active);
    the wash colour itself comes from Island.tsx so the two never disagree. */
 .island[data-voice-phase="standby"] .island-card::before { animation: voice-standby-breathe var(--motion-standby-breathe, 3.2s) ease-in-out infinite; }
