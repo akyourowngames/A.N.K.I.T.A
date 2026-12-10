@@ -23,6 +23,7 @@ const MAX_REPLY_BYTES = 8000; // UTF-8 bytes of the last report; long artifacts 
 const MAX_RESULT_BYTES = 1200; // UTF-8 bytes per tool receipt; full results stay in the conversation.
 const MAX_RECOVERY_RECEIPT_BYTES = 12000; // UTF-8 bytes: leave room for the original goal, selected context and current prompt.
 const MAX_RECORD_BYTES = 512 * 1024; // Bytes per task file, checked before every write and read.
+const PRUNE_LEFTOVER_LIMIT = 50; // Retained zombie-folder ids per store instance, so the count stays observable and bounded.
 const TEMP_SUFFIX = '.tmp'; // Incomplete atomic writes never enter task discovery.
 const PRIVATE_FILE_MODE = 0o600; // POSIX owner read/write; platform ACLs remain authoritative on Windows.
 const PRIVATE_DIR_MODE = 0o700; // POSIX owner-only profile subdirectories.
@@ -53,8 +54,10 @@ export class AssistantTaskStore {
     if (!path.isAbsolute(directory || '')) throw new Error('An absolute assistant task directory is required.');
     fs.mkdirSync(directory, { recursive: true, mode: PRIVATE_DIR_MODE });
     this.directory = fs.realpathSync(directory); this.transform = transform; this.runtimeId = runtimeId;
-    this.isProcessAlive = isProcessAlive; this.limit = Math.max(1, limit); this.now = now; this.issues = [];
+    this.isProcessAlive = isProcessAlive; this.limit = Math.max(1, limit); this.now = now; this.issues = []; this.leftovers = [];
   }
+  /** Zombie folders a prune could not remove; kept observable instead of swallowed. */
+  get pruneLeftovers() { return [...this.leftovers]; }
   #folder(id) {
     if (!UUID_RE.test(String(id))) throw new Error('Invalid assistant task identity.');
     const directory = path.join(this.directory, id);
@@ -109,7 +112,7 @@ export class AssistantTaskStore {
     if (context !== null && Buffer.byteLength(JSON.stringify(context)) > MAX_TASK_CONTEXT_BYTES) throw new Error(CONTEXT_TOO_LARGE);
     const id = randomUUID(), at = this.now(); fs.mkdirSync(this.#folder(id), { mode: PRIVATE_DIR_MODE });
     const task = { version: TASK_VERSION, id, ownerId, goal: goal.trim(), projectId, workspacePath, surface: label(surface), provider, context, sourceTaskId, routineId,
-      status: 'queued', attempt: 0, startedAt: at, updatedAt: at, endedAt: null, runtimeId: this.runtimeId, processId: process.pid, steps: [], checklist: [], reply: '', error: null };
+      status: 'queued', attempt: 0, startedAt: at, updatedAt: at, endedAt: null, runtimeId: this.runtimeId, processId: process.pid, steps: [], checklist: [], reply: '', error: null, resultSeenAt: null };
     const saved = this.#write(task);
     this.#prune(); return saved;
   }
@@ -122,7 +125,13 @@ export class AssistantTaskStore {
       const folder = this.#folder(task.id);
       // Delete only this completed record, never arbitrary files in a task directory.
       fs.unlinkSync(path.join(folder, ASSISTANT_TASK_FILE));
-      try { fs.rmdirSync(folder); } catch (error) { if (error.code !== 'ENOTEMPTY') throw error; }
+      try { fs.rmdirSync(folder); this.leftovers = this.leftovers.filter(id => id !== task.id); }
+      catch (error) {
+        if (error.code !== 'ENOTEMPTY') throw error;
+        // The record is gone but its folder held other files. Record it so the
+        // leak is countable, and let a later prune retry the same folder.
+        if (!this.leftovers.includes(task.id)) this.leftovers = [...this.leftovers, task.id].slice(-PRUNE_LEFTOVER_LIMIT);
+      }
       excess--;
     }
   }
@@ -204,7 +213,20 @@ export class AssistantTaskStore {
       task.status = status === 'completed' && unfinished ? 'needs_review' : status;
       task.reply = capOutput(String(this.transform(reply)), MAX_REPLY_BYTES); task.error = error ? label(this.transform(error)) : null;
       task.endedAt = this.now();
+      task.resultSeenAt = null; // A fresh result starts unseen; Today keeps it past midnight until opened.
     });
+  }
+  /** Marks one finished result seen. Unseen results never fall out of Today at midnight.
+   * Deliberately does not touch updatedAt: seeing a result is not new work. */
+  acknowledge(id, { ownerId } = {}) {
+    const folder = this.#folder(id);
+    if (!fs.existsSync(folder)) throw new Error(NOT_FOUND);
+    const release = acquireTaskLock(folder, this.isProcessAlive);
+    try {
+      const task = this.get(id, { ownerId }); if (!task) throw new Error(NOT_FOUND);
+      task.resultSeenAt = this.now();
+      return this.#write(task);
+    } finally { release(); }
   }
   recoverInterrupted() {
     let recovered = 0;

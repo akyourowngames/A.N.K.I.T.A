@@ -1,5 +1,5 @@
 export const ASSISTANT_ACTIONS = Object.freeze({
-  today: 'assistantToday', resume: 'assistantResume', resolve: 'assistantResolve',
+  today: 'assistantToday', resume: 'assistantResume', resolve: 'assistantResolve', acknowledge: 'assistantAcknowledge',
   memoryList: 'assistantMemoryList', memorySave: 'assistantMemorySave', memoryForget: 'assistantMemoryForget',
   projectSave: 'assistantProjectSave', projectForget: 'assistantProjectForget',
   commitmentComplete: 'assistantCommitmentComplete',

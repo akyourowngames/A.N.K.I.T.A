@@ -159,3 +159,12 @@ test('native browser operation binding persists once and rejects a changed opera
   const saved = new AssistantTaskStore({ directory }).get(task.id);
   assert.equal(saved.browserOperationId, 'native-operation'); assert.equal(saved.provider, 'browser-provider');
 });
+
+test('a prune that cannot remove a zombie folder records the leftover', async (t) => {
+  const { store, directory } = await setup(t, { limit: 1 });
+  const old = store.create({ ownerId: 'one', goal: 'Finished work.' });
+  store.start(old.id); store.finish(old.id, { status: 'completed' });
+  fs.writeFileSync(path.join(directory, old.id, 'stray.log'), 'left behind');
+  store.create({ ownerId: 'one', goal: 'Newest task.' });
+  assert.deepEqual(store.pruneLeftovers, [old.id], 'the ENOTEMPTY folder stays countable');
+});
