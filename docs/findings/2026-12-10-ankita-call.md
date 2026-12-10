@@ -76,3 +76,7 @@ Evidence:
 
 Uncovered: real-phone confirmation of the 2.4.0 APK (smoothness, speaker,
 layout). The Kotlin `stream` addition compiles only in CI here (no local SDK).
+- Island card rendered in Chromium at 640×316 for active, ringing and audio-error
+  states: no horizontal or vertical overflow, every button inside the viewport;
+  screenshots inspected for spacing and contrast (End/Cancel pill darkened so
+  white text stays readable).
