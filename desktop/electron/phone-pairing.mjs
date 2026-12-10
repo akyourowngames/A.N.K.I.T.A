@@ -78,6 +78,7 @@ const CLIENT_ROOT_MARKER = '{{PHONE_CLIENT_ROOT}}'; // HTML entrypoint uses the 
 const RESUMABLE_PHONE_STATES = new Set(RESUMABLE_TASK_STATES);
 const HTTPS_DEFAULT_PORT = 443; // Standard HTTPS port when URL parsing omits the explicit default.
 const ADDRESS_DENIED = 'This desktop address is not allowed.';
+const CALL_STREAM_BACKLOG_BYTES = 1024 * 1024; // Bytes queued on one phone socket; beyond this frames are skipped, not queued.
 
 function httpError(status, message) { return Object.assign(new Error(message), { status }); }
 function fingerprint(pem) { return new X509Certificate(pem).fingerprint256; }
@@ -1145,7 +1146,7 @@ export class PhonePairing {
         if (url.search) throw httpError(400, 'Unsupported call query.');
         this.#rate(device, 'call');
         const call = this.calls?.viewerState?.() || { phase: 'idle', videoReady: false, source: 'camera' };
-        reply(200, { call, video: { ready: call.videoReady === true, source: call.source || 'camera', capabilities: ['camera', 'screen', 'see'] } });
+        reply(200, { call, video: { ready: call.videoReady === true, source: call.source || 'camera', capabilities: ['camera', 'screen', 'see', 'stream'] } });
         return;
       }
       if (pathname === PHONE_ROUTES.callAccept && request.method === 'POST') {
@@ -1187,6 +1188,29 @@ export class PhonePairing {
         if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
         this.#rate(device, 'call');
         reply(200, { frame: await this.calls.frame(device) }); return;
+      }
+      if (pathname === PHONE_ROUTES.callStream && request.method === 'GET') {
+        // One frame per line over the paired TLS connection: the phone's pinned
+        // transport cannot trust a plain WebSocket, and polling was the snapshot.
+        if (!this.calls) throw httpError(503, 'Calls are not ready on this computer yet.');
+        const active = this.calls.viewerState?.() || {};
+        const wanted = url.searchParams.get('call') || '';
+        if (!active.id || active.phase !== 'active' || wanted !== active.id) throw httpError(404, 'This call is no longer current.');
+        this.#rate(device, 'call');
+        const subscription = this.calls.openStream(device, jpeg => {
+          if (response.writableEnded) return;
+          if (response.writableLength > CALL_STREAM_BACKLOG_BYTES) return; // A queued frame is stale by the time it drains.
+          response.write(`${JSON.stringify({ t: 'frame', jpeg })}\n`);
+        }, () => { try { response.end(); } catch {} });
+        if (!subscription) throw httpError(503, 'Live video is not ready on this computer.');
+        response.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+        response.flushHeaders?.(); // Headers only flush with the first body write otherwise.
+        const done = () => { try { subscription.close(); } catch {} };
+        request.on('close', done);
+        response.on('close', done);
+        response.on('error', done);
+        return;
       }
       if (pathname === PHONE_ROUTES.callSee && request.method === 'POST') {
         const input = await this.#readBody(request, CALL_FRAME_BYTES + 4096);

@@ -18,6 +18,7 @@ export class PhoneCalls {
     this.hasPhone = hasPhone; this.createAudio = createAudio; this.audio = null; this.audioState = 'off'; this.signals = []; this.signalSeq = 0;
     this.emit = emit; this.now = now; this.ids = ids; this.ringTtlMs = ringTtlMs; this.activeMaxMs = activeMaxMs;
     this.call = null; this.ringTimer = null; this.capTimer = null;
+    this.streamClosers = new Set(); this.streamCount = 0;
   }
   #threadName(threadId) {
     try { return this.engine?.listTeammates?.().find(item => item.id === threadId)?.name || 'Ankita'; } catch { return 'Ankita'; }
@@ -77,6 +78,7 @@ export class PhoneCalls {
     const call = this.call;
     if (!call) return this.viewerState();
     this.#clearTimers();
+    for (const close of [...this.streamClosers]) close();
     await this.audio?.close?.().catch(() => {});
     this.audio = null; this.audioState = 'off'; this.signals = [];
     await this.#stopCapture();
@@ -115,6 +117,38 @@ export class PhoneCalls {
     const jpeg = await this.capture?.latest?.();
     if (!jpeg || !jpeg.length) return null;
     return { jpeg: `${JPEG_PREFIX}${Buffer.from(jpeg).toString('base64')}`, at: this.now(), source: call.source };
+  }
+  /** Same frame for this computer's island: no device check, active calls only. */
+  async preview() {
+    if (this.call?.phase !== 'active') return null;
+    const jpeg = await this.capture?.latest?.();
+    return jpeg && jpeg.length ? `${JPEG_PREFIX}${Buffer.from(jpeg).toString('base64')}` : null;
+  }
+  #setWatch(on) {
+    try { void Promise.resolve(this.capture?.watch?.(on)).catch(() => {}); } catch { /* Polling still works without push. */ }
+  }
+  /** Push captured frames to one live viewer; close it when the call ends. */
+  openStream(device, send, onClosed = () => {}) {
+    const call = this.#requireActive(device);
+    if (typeof this.capture?.onFrame !== 'function') return null;
+    let open = true;
+    const off = this.capture.onFrame(jpeg => {
+      if (!open || this.call !== call || call.phase !== 'active') return;
+      try { send(jpeg); } catch { /* Its socket close handler tears the subscription down. */ }
+    });
+    this.streamCount += 1;
+    if (this.streamCount === 1) this.#setWatch(true);
+    const close = () => {
+      if (!open) return;
+      open = false;
+      try { off?.(); } catch {}
+      this.streamClosers.delete(close);
+      this.streamCount = Math.max(0, this.streamCount - 1);
+      if (!this.streamCount) this.#setWatch(false);
+      try { onClosed(); } catch {}
+    };
+    this.streamClosers.add(close);
+    return { close };
   }
   /** A phone snapshot; stored in memory and shown on the desktop overlay. */
   receivePhoneFrame(device, value) {

@@ -44,3 +44,35 @@ back, and (part 2) runs duplex voice through WebRTC + Sarvam.
   ring covers it.
 - Background/locked-screen audio waits for a foreground service (later).
 - Commands, browser and MCP effects remain outside call audio.
+
+## Live video + island call card (2026-12-11)
+
+- Capture now runs at 12 fps (camera) / 6 fps (screen) instead of 2 fps, with
+  ~21 KB JPEGs per camera frame at 640 px wide.
+- The phone no longer polls `/calls/frame` for video: the desktop pushes one
+  JSON frame per line on `GET /calls/stream?call=<id>` (`application/x-ndjson`)
+  over the same paired TLS listener, using the same device token, origin and
+  current-call checks. Android reads it through the existing pinned `AnkitaTls`
+  transport (`stream` + `stream` events), because a plain React Native
+  WebSocket cannot trust the scanned certificate. Polling remains the fallback
+  when the native stream is unavailable.
+- Frames are skipped, never queued, once 1 MB is waiting on the socket; the
+  stream ends with the call or when the phone disconnects.
+- Island: a `home-call` card (316 px) shows phase, elapsed time, the desktop
+  preview (IPC `callPreview` polled at 700 ms), the phone camera when shared,
+  audio state, camera/screen swap and End/Cancel.
+
+Evidence:
+
+- NDJSON e2e against the real HTTPS listener: 401 without a token, 404 for a
+  stale query or idle desktop, 200 + frame line + clean end when the call ends
+  (`phone-pairing.test.mjs`).
+- `PhoneCalls` stream suite: capture watched once for all viewers, frames to
+  every viewer, end closes viewers, preview null outside a call
+  (`phone-calls.test.mjs`).
+- Live capture probe: 35 frames over 1.70 s (≈20 fps burst, 21 KB each) through
+  the real ffmpeg worker and the physical webcam.
+- Desktop typecheck clean; island/calls unit suites 22/22.
+
+Uncovered: real-phone confirmation of the 2.4.0 APK (smoothness, speaker,
+layout). The Kotlin `stream` addition compiles only in CI here (no local SDK).

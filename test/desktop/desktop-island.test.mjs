@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   ISLAND_WIDTH, ISLAND_HEIGHT_COMPACT, ISLAND_HEIGHT_EXPANDED, ISLAND_EDGE_MARGIN,
   ISLAND_MODE_HIDDEN, ISLAND_MODE_COMPACT, ISLAND_MODE_EXPANDED,
-  ISLAND_PETIT_WIDTH, ISLAND_PETIT_HEIGHT, ISLAND_HOME_WIDTH, ISLAND_HEIGHT_CHAT, ISLAND_PEEK_PX,
+  ISLAND_PETIT_WIDTH, ISLAND_PETIT_HEIGHT, ISLAND_HOME_WIDTH, ISLAND_HEIGHT_CHAT, ISLAND_HEIGHT_CALL, ISLAND_PEEK_PX,
   ISLAND_VIEW_PETIT, ISLAND_VIEW_HOME, ISLAND_VIEW_HOME_EXPANDED, ISLAND_VIEW_TUCKED,
   ISLAND_VIEW_APPROVAL, ISLAND_VIEW_OVERVIEW, ISLAND_VIEW_EMPTY,
   ISLAND_COORD_MIN, ISLAND_COORD_MAX,
@@ -112,6 +112,12 @@ test('chat takes a tall card that fits under the work-area bottom', () => {
   // Short display stops at the bottom edge, never below the petit height.
   assert.equal(islandClampHeight(400, 0, { y: 0, height: 300 }), 300);
   assert.equal(islandClampHeight(400, 0, { y: 0, height: 20 }), ISLAND_PETIT_HEIGHT);
+});
+
+test('a live call gets its own card sized between the expanded card and chat', () => {
+  assert.deepEqual(islandSizeFor('home-call', 0), { width: ISLAND_HOME_WIDTH, height: ISLAND_HEIGHT_CALL });
+  assert.ok(ISLAND_HEIGHT_CALL > ISLAND_HEIGHT_EXPANDED, 'room for preview tiles and controls');
+  assert.ok(ISLAND_HEIGHT_CALL < ISLAND_HEIGHT_CHAT, 'a call never demands the chat card');
 });
 
 test('home view routes approvals first, then running jobs, else empty', () => {

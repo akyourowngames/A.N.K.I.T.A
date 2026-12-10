@@ -14,6 +14,8 @@ export const ISLAND_HEIGHT_COMPACT = 76;
 export const ISLAND_HEIGHT_EXPANDED = 232;
 // Chat gets a tall card so the log never clips: header + tabs + ~5 messages + input.
 export const ISLAND_HEIGHT_CHAT = 420;
+// Calls get their own card: two preview tiles, meta line and controls.
+export const ISLAND_HEIGHT_CALL = 316;
 // Minimum margin kept between the island and the left/right screen edges when
 // the display is narrower than the island itself.
 export const ISLAND_EDGE_MARGIN = 8;
@@ -32,6 +34,7 @@ export const ISLAND_VIEW_PETIT = 'petit';
 export const ISLAND_VIEW_HOME = 'home';
 export const ISLAND_VIEW_HOME_EXPANDED = 'home-expanded';
 export const ISLAND_VIEW_HOME_CHAT = 'home-chat';
+export const ISLAND_VIEW_HOME_CALL = 'home-call';
 export const ISLAND_VIEW_TUCKED = 'tucked';
 
 /** Named island views, mirroring Coucou's IslandViewName subset that has an
@@ -69,6 +72,9 @@ export function islandClampHeight(height, y, area) {
 function innerIslandSizeFor(view, approvalCount) {
   if (view === ISLAND_VIEW_HOME_CHAT) {
     return { width: ISLAND_HOME_WIDTH, height: ISLAND_HEIGHT_CHAT };
+  }
+  if (view === ISLAND_VIEW_HOME_CALL) {
+    return { width: ISLAND_HOME_WIDTH, height: ISLAND_HEIGHT_CALL };
   }
   if (view === ISLAND_VIEW_HOME_EXPANDED) {
     return { width: ISLAND_HOME_WIDTH, height: islandHeightFor(ISLAND_MODE_EXPANDED) };

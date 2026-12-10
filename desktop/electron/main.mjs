@@ -750,6 +750,7 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     case CALL_ACTIONS.source: return requiredCalls().setSource(null, payload?.source);
     case CALL_ACTIONS.cameras: return requiredCalls().cameras();
     case CALL_ACTIONS.device: return requiredCalls().setDevice(null, payload?.device);
+    case CALL_ACTIONS.preview: return requiredCalls().preview();
     case PHONE_PAIRING_ACTIONS.saveCertificate: {
       const certificate = requiredPhonePairing().certificate();
       if (!certificate) throw new Error('The pairing certificate is not ready yet.');
@@ -794,6 +795,7 @@ ipcMain.handle('island:action', (_event, action, options) => {
     : action === 'home' ? islandSizeFor('home', 0)
     : action === 'home-expanded' ? islandSizeFor('home-expanded', 1)
     : action === 'home-chat' ? islandSizeFor('home-chat', 0)
+    : action === 'home-call' ? islandSizeFor('home-call', 0)
     : action === 'tuck' ? islandSizeFor('petit', 0)
     : null;
   if (!size) return false;

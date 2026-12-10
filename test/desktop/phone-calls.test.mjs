@@ -115,3 +115,41 @@ test('a phone offer starts audio once, answers queue for polling, and bad signal
   await call.end('done');
   assert.equal(audio.closed, true, 'audio closes with the call');
 });
+
+test('live viewers receive pushed frames once capture is watched, and close when the call ends', async t => {
+  const listeners = new Set(), watchers = [];
+  const push = jpeg => { for (const fn of listeners) fn(jpeg); };
+  const { call } = fixture(t, {
+    capture: {
+      start: async () => {}, stop: async () => {}, latest: async () => JPEG, close: async () => {},
+      onFrame: fn => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+      watch: async on => { watchers.push(on); },
+    },
+  });
+  await assert.rejects(async () => call.openStream({ id: 'phone-1' }, () => {}), error => error.status === 404, 'no stream before an active call');
+  call.start({ threadId: 'chief' });
+  await call.accept({ id: 'phone-1' });
+
+  const preview = await call.preview();
+  assert.match(preview, /^data:image\/jpeg;base64,/);
+
+  const frames = [], closed = [];
+  const first = call.openStream({ id: 'phone-1' }, jpeg => frames.push(jpeg));
+  assert.ok(first, 'an active call opens a stream');
+  const second = call.openStream({ id: 'phone-1' }, jpeg => frames.push(jpeg), () => closed.push(true));
+  assert.deepEqual(watchers, [true], 'capture push turns on once for all viewers');
+  push('AAA');
+  assert.deepEqual(frames, ['AAA', 'AAA']);
+
+  first.close();
+  push('BBB');
+  assert.deepEqual(frames, ['AAA', 'AAA', 'BBB'], 'one viewer closing leaves the other live');
+  assert.deepEqual(watchers, [true], 'capture stays watched while a viewer remains');
+
+  await call.end('done');
+  assert.deepEqual(closed, [true], 'ending the call closes the surviving viewer');
+  assert.deepEqual(watchers, [true, false]);
+  push('CCC');
+  assert.equal(frames.length, 3, 'no frames after the call ends');
+  assert.equal(await call.preview(), null);
+});

@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import type { EngineEvent, Routine } from '../../../shared/wire';
+import type { CallStateView, EngineEvent, Routine } from '../../../shared/wire';
 import type { VoicePhase } from '../../../shared/voice.mjs';
 import { islandThreadState, type IslandTool } from '../../../shared/island-state.mjs';
+import { CALL_ACTIONS } from '../../../shared/calls.mjs';
 import type { MascotState } from '../island/engine';
 import { useReducedMotion } from '../lib/useReducedMotion';
 import { isSoundEnabled, playSound, setSoundEnabled } from '../island/sound';
 import { Mascot } from './Mascot';
 import { Header } from './island-views/Header';
 import { Icon } from './island-views/icons';
+import { CallView } from './island-views/CallView';
 import { Overview, type ActivityItem } from './island-views/Overview';
 import { ApprovalView, type ApprovalItem } from './island-views/ApprovalView';
 import { Prompt } from './island-views/Prompt';
@@ -34,6 +36,7 @@ const HOME_COLLAPSE_MS = 15000; // Milliseconds; Coucou's home-to-compact pause.
 const MASCOT_PETIT_PX = 40; // CSS pixels; fits the compact tab.
 const MASCOT_HOME_PX = 80; // CSS pixels; focus character beside the home card.
 const MAX_JOB_STEPS = 20; // Rows per job; bounded live activity history.
+const CALL_PREVIEW_MS = 700; // Milliseconds between island camera previews; local only.
 const JOB_COLOR = 'var(--green)'; // Shared theme fallback for jobs without a teammate color.
 const TALL_VIEWS: IslandHomeView[] = ['prompt'];
 const STATE_GLOW: Record<MascotState, string> = {
@@ -64,6 +67,9 @@ export function Island() {
   const [flash, setFlash] = useState<'finished' | 'error' | null>(null);
   const [errorCard, setErrorCard] = useState<{ who: string; detail: string } | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
+  const [call, setCall] = useState<CallStateView | null>(null);
+  const [callPreview, setCallPreview] = useState<string | null>(null);
+  const [phoneFrame, setPhoneFrame] = useState<string | null>(null);
   const selectedTeammate = chat.teammates.find(item => item.id === (navView === 'prompt' ? chat.teammateId : focusId)) || chat.teammates.find(item => item.id === chat.teammateId);
   const { interaction, pose, reset } = useMascotInteraction(selectedTeammate?.id || null);
   const capture = useMascotCapture();
@@ -93,8 +99,9 @@ export function Island() {
   const activeThreads = chat.teammates.filter(item => chat.state.threads[item.id]?.running);
   const runningJobs = jobs.filter(job => job.running);
   const runningCount = activeThreads.length + runningJobs.filter(job => !activeThreads.some(item => item.id === job.threadId)).length;
+  const callLive = Boolean(call && call.phase !== 'idle');
   const engaged = useRef(false);
-  engaged.current = voiceVisible || approvals.length > 0 || chat.reading || chat.sending || interaction.phase !== 'rest' || Boolean(chat.input.trim() || chat.attachments.length);
+  engaged.current = voiceVisible || callLive || approvals.length > 0 || chat.reading || chat.sending || interaction.phase !== 'rest' || Boolean(chat.input.trim() || chat.attachments.length);
 
   const clearTimers = useCallback(() => {
     if (tuckTimer.current !== null) window.clearTimeout(tuckTimer.current);
@@ -150,6 +157,13 @@ export function Island() {
       } else if (event.type === 'approval-resolved' || event.type === 'routine-approval-ended') {
         if (loadingApprovals) resolvedBeforeSnapshot.add(event.requestId);
         setTools(current => current.filter(item => item.requestId !== event.requestId));
+      } else if (event.type === 'call-state') {
+        const next = event.call.phase === 'idle' ? null : event.call;
+        setCall(next);
+        if (event.phoneFrame) setPhoneFrame(event.phoneFrame);
+        else if (!next || next.phase !== 'active') setPhoneFrame(null);
+        if (event.call.phase === 'ringing') { setNavView(null); openHome(true); }
+        if (!next) setNavView(current => current === 'call' ? null : current);
       } else if (event.type === 'turn-start') {
         failedTurns.current.delete(event.threadId);
         setFlash(null); setErrorCard(null);
@@ -183,9 +197,10 @@ export function Island() {
   }, [view, closeHome]);
 
   const routedView: IslandHomeView = approvals.length ? 'approval' : runningCount ? 'overview' : 'empty';
-  // Alerts always win over a manually selected tab; approval answers stay visible.
-  const activeView: IslandHomeView = approvals.length ? 'approval' : navView || (errorCard ? 'error' : flash === 'finished' && !runningCount ? 'finished' : routedView);
-  const showVoice = voiceVisible && !approvals.length;
+  // Alerts always win over a manually selected tab; a live call owns the card
+  // until it ends so its video and controls are never hidden behind a tab.
+  const activeView: IslandHomeView = approvals.length ? 'approval' : callLive ? 'call' : navView || (errorCard ? 'error' : flash === 'finished' && !runningCount ? 'finished' : routedView);
+  const showVoice = voiceVisible && !approvals.length && !callLive;
   const liveStates = activeThreads.map(item => islandThreadState(chat.state.threads[item.id]));
   const botState: MascotState = approvals.length ? 'approval' : flash === 'error' ? 'error'
     : liveStates.includes('searching') ? 'searching' : liveStates.includes('working') ? 'working'
@@ -194,7 +209,7 @@ export function Island() {
   const wash = showVoice ? (VOICE_GLOW[voice.state.phase] || STATE_GLOW[botState]) : STATE_GLOW[botState];
 
   useEffect(() => {
-    const want = view === 'home' ? (showVoice || TALL_VIEWS.includes(activeView) ? 'home-chat' : 'home-expanded') : view === 'petit' ? 'petit' : 'tuck';
+    const want = view === 'home' ? (showVoice || TALL_VIEWS.includes(activeView) ? 'home-chat' : activeView === 'call' ? 'home-call' : 'home-expanded') : view === 'petit' ? 'petit' : 'tuck';
     if (want !== sizeRef.current) { sizeRef.current = want; void window.ankita.islandAction(want, { animate: !reducedMotion }).catch(() => {}); }
     void window.ankita.islandAction(view === 'home' && (showVoice || activeView === 'prompt' || activeView === 'approval' || activeView === 'settings') ? 'focus-on' : 'focus-off').catch(() => {});
   }, [view, activeView, reducedMotion, showVoice]);
@@ -202,6 +217,16 @@ export function Island() {
   useEffect(() => {
     if (!approvals.length && autoHome.current && view === 'home') closeHome();
   }, [approvals.length, view, closeHome]);
+  useEffect(() => {
+    if (call?.phase !== 'active') { setCallPreview(null); return; }
+    let alive = true;
+    const tick = () => void window.ankita.invoke<string | null>(CALL_ACTIONS.preview)
+      .then(frame => { if (alive) setCallPreview(typeof frame === 'string' ? frame : null); })
+      .catch(() => {});
+    tick();
+    const timer = window.setInterval(tick, CALL_PREVIEW_MS);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [call?.phase, call?.id]);
   const prevState = useRef(botState);
   useEffect(() => {
     if (botState === prevState.current) return;
@@ -258,7 +283,9 @@ export function Island() {
   ];
   const stopActivity = (item: ActivityItem) => void window.ankita.invoke(item.routineId ? 'scheduleStop' : 'cancel', { id: item.routineId || item.threadId })
     .catch(error => setErrorCard({ who: item.name, detail: errorDetail(error) }));
-  const status = approvals.length ? approvals.length + ' awaiting permission' : runningCount ? runningCount + ' working' : 'Ready when you are';
+  const status = approvals.length ? approvals.length + ' awaiting permission'
+    : callLive ? (call?.phase === 'ringing' ? 'Calling your phone' : 'On a call · ' + (call?.source === 'screen' ? 'screen' : 'camera'))
+    : runningCount ? runningCount + ' working' : 'Ready when you are';
   const home = view === 'home';
 
   const leave = () => {
@@ -303,6 +330,7 @@ export function Island() {
       </button> : <div className="island-body" data-home-view={activeView}>
         {showVoice ? <VoicePanel compact voice={voice.state} error={voice.error} busy={voice.busy} onEnd={voice.end} onPause={voice.pause} onResume={voice.resume} onCancel={voice.cancel} onSpeech={voice.speech} onStart={voice.state.threadId ? () => voice.start(voice.state.threadId!) : undefined} onSettings={() => voice.focus(true)} onFocus={() => voice.focus()} /> : <>
         {activeView === 'approval' && <ApprovalView items={approvals} answer={answer} pendingId={pendingApproval} error={approvalError} />}
+        {activeView === 'call' && call && <CallView call={call} preview={callPreview} phoneFrame={phoneFrame} />}
         {activeView === 'overview' && <Overview activities={activities} selectedId={focusId} onFocus={id => { setFocusId(id); chat.selectTeammate(id); }}
           onCaptureDrag={(event, id) => { setFocusId(id); chat.selectTeammate(id); if (capture.start(event, id)) pose('grab'); }}
           onCaptureEnd={event => { capture.end(event); reset(); }}

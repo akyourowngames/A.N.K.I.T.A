@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DesktopEngine } from '../../desktop/electron/engine.mjs';
 import { PhonePairing, lanAddresses } from '../../desktop/electron/phone-pairing.mjs';
-import { parsePairingUri, formatPairingCode, normalizePairingCode, FINGERPRINT_PATTERN, PHONE_PAIRING_ROOT, MAX_SESSION_EVENTS } from '../../desktop/shared/phone-pairing.mjs';
+import { parsePairingUri, formatPairingCode, normalizePairingCode, FINGERPRINT_PATTERN, PHONE_PAIRING_ROOT, PHONE_ROUTES, MAX_SESSION_EVENTS } from '../../desktop/shared/phone-pairing.mjs';
 
 const LOOPBACK = '127.0.0.1';
 const TEST_LAN_ADDRESS = '192.0.2.10'; // TEST-NET-1: advertised, never dialled.
@@ -727,7 +727,7 @@ test('call routes ring, answer, stream a frame and reject smuggled fields', asyn
   const ringing = await call(service, '/calls/current', { token: phone.token });
   assert.equal(ringing.json.call.phase, 'ringing');
   assert.equal(ringing.json.call.message, 'Lunch is ready');
-  assert.deepEqual(ringing.json.video.capabilities, ['camera', 'screen', 'see']);
+  assert.deepEqual(ringing.json.video.capabilities, ['camera', 'screen', 'see', 'stream']);
   const answered = await call(service, '/calls/accept', { method: 'POST', token: phone.token, body: {} });
   assert.equal(answered.status, 200);
   assert.equal(answered.json.call.phase, 'active');
@@ -750,4 +750,52 @@ test('call routes ring, answer, stream a frame and reject smuggled fields', asyn
   assert.equal(caps.json.calls, true);
   const ended = await call(service, '/calls/end', { method: 'POST', token: phone.token, body: {} });
   assert.equal(ended.json.call.phase, 'idle');
+});
+
+test('the live stream authenticates, pushes frame lines and ends with the call', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const pushed = [], ended = [];
+  const calls = {
+    active: true,
+    viewerState: () => calls.active
+      ? { id: 'call-abc123', phase: 'active', videoReady: true, source: 'camera' }
+      : { id: null, phase: 'idle', videoReady: false, source: 'camera' },
+    openStream: (device, send, onClosed) => { pushed.push(send); ended.push(onClosed); return { close: onClosed }; },
+  };
+  const { service } = await makePairing(t, { engine, directory }, { calls });
+  const phone = await pair(service);
+  assert.equal((await call(service, '/calls/stream?call=call-abc123')).status, 401, 'no device token, no stream');
+  assert.equal((await call(service, '/calls/stream?call=stale-call', { token: phone.token })).status, 404, 'only the current call can stream');
+  calls.active = false;
+  assert.equal((await call(service, '/calls/stream?call=call-abc123', { token: phone.token })).status, 404, 'an idle desktop refuses the stream');
+  calls.active = true;
+
+  const response = await new Promise((resolve, reject) => {
+    const request = https.request(`https://${LOOPBACK}:${service.port}${PHONE_ROUTES.callStream}?call=call-abc123`, {
+      headers: { authorization: `Bearer ${phone.token}` },
+      ca: service.certificate().pem, servername: 'localhost',
+    }, resolve);
+    request.on('error', reject);
+    request.end();
+  });
+  t.after(() => response.destroy());
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers['content-type'], 'application/x-ndjson');
+  const frames = [];
+  let buffer = '';
+  response.on('data', chunk => {
+    buffer += String(chunk);
+    for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
+      frames.push(JSON.parse(buffer.slice(0, index)));
+      buffer = buffer.slice(index + 1);
+    }
+  });
+  await waitFor(() => pushed.length === 1);
+  pushed[0]('QUJD');
+  await waitFor(() => frames.length === 1);
+  assert.deepEqual(frames[0], { t: 'frame', jpeg: 'QUJD' });
+  const finished = new Promise(resolve => response.once('end', resolve));
+  ended[0]();
+  await finished;
+  assert.equal(response.complete, true, 'the stream ends when the call ends');
 });

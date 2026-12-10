@@ -137,7 +137,7 @@ export type SubagentEvent = (
 
 export type MenuCommand = 'new-teammate' | 'find' | 'toggle-sidebar' | 'settings' | 'about';
 
-export type IslandAction = 'show-main' | 'tuck' | 'petit' | 'home' | 'home-expanded' | 'home-chat' | 'focus-on' | 'focus-off';
+export type IslandAction = 'show-main' | 'tuck' | 'petit' | 'home' | 'home-expanded' | 'home-chat' | 'home-call' | 'focus-on' | 'focus-off';
 
 export type UpdateEvent =
   | { type: 'checking'; manual?: boolean }
@@ -217,6 +217,7 @@ export type CompanionCaptureItem = { id: string; ticketId: string; threadId: str
 export type CallStateView = {
   id: string | null; phase: 'idle' | 'ringing' | 'active'; threadId: string | null; threadName: string;
   message: string; source: 'camera' | 'screen'; startedAt: number; phoneFrameAt: number; videoReady: boolean;
+  camera?: string; audio?: string; audioStats?: Record<string, unknown> | null;
 };
 
 export type DesktopApi = {

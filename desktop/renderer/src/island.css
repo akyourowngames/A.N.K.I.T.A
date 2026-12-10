@@ -208,6 +208,27 @@ button, summary { -webkit-app-region: no-drag; }
 .island-switch::after { content: ""; position: absolute; width: 14px; height: 14px; top: 2px; left: 2px; border-radius: 50%; background: var(--ink); transition: transform var(--motion-fast); }
 .island-switch.on { background: var(--green); }
 .island-switch.on::after { transform: translateX(14px); }
+/* Live phone call card: what the computer sends and, when shared, what the phone sends. */
+.island-call { flex: 1; display: flex; min-height: 0; }
+.island-call-card { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 13px 14px; }
+.island-call-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+.island-call-who { margin: 0; flex: 1; }
+.island-call-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--amber); }
+.island-call-dot.live { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.island-call-mode { flex: none; color: var(--dim); font-size: 10px; letter-spacing: .4px; text-transform: uppercase; border: 1px solid var(--hairline); padding: 3px 9px; border-radius: var(--radius-pill); }
+.island-call-previews { display: flex; gap: 8px; flex: 1; min-height: 0; }
+.island-call-shot { position: relative; flex: 1; min-width: 0; margin: 0; border-radius: 12px; overflow: hidden; background: var(--raised); }
+.island-call-shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.island-call-shot.phone { flex: 0 0 27%; }
+.island-call-shot figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 16px 9px 6px; font-size: 10px; color: rgb(255 255 255 / 82%); background: linear-gradient(transparent, rgb(0 0 0 / 58%)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.island-call-shot-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 10px 18px; text-align: center; color: var(--dim); font-size: 11px; line-height: 1.5; }
+.island-call-foot { display: flex; align-items: center; gap: 10px; flex: none; }
+.island-call-audio { flex: 1; min-width: 0; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.island-call-audio.ok { color: var(--green); }
+.island-call-audio.bad { color: var(--red); }
+.island-call-buttons { display: flex; gap: 8px; flex: none; }
+.island-call-end { background: var(--red); color: #fff; }
+.island-call-end:hover { background: color-mix(in srgb, var(--red) 86%, white 14%); }
 /* Voice phase cues on the shell. Standby breathes slowly (available, not active);
    the wash colour itself comes from Island.tsx so the two never disagree. */
 .island[data-voice-phase="standby"] .island-card::before { animation: voice-standby-breathe var(--motion-standby-breathe, 3.2s) ease-in-out infinite; }
