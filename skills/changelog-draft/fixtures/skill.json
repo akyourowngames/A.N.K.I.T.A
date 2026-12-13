@@ -1,0 +1,6 @@
+{
+  "input": {
+    "name": "changelog-draft"
+  },
+  "expectedFile": "expected.md"
+}
