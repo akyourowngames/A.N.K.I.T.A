@@ -145,7 +145,7 @@ export class PhonePush {
       title: 'Ankita has an update',
       body: `${cards[0].reason.slice(0, PUSH_LABEL_CHARS)}${more}`,
       sound: null, priority: 'normal', channelId: 'ankita-cards',
-      data: { v: 2, kind: 'card', sessionId: cards.length === 1 ? cards[0].threadId : '', cards: cards.map(card => ({ id: card.id, reason: card.reason, urgency: card.urgency })) },
+      data: { v: 2, kind: 'card', sessionId: cards.length === 1 ? cards[0].threadId : '', reasonId: cards[0].id, cards: cards.map(card => ({ id: card.id, reason: card.reason, urgency: card.urgency })) },
     };
     for (const token of recipients) { token.hourCount = (token.hourCount || 0) + 1; void this.#deliver(token, payload); }
     this.#save();

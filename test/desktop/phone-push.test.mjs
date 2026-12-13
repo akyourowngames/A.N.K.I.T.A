@@ -174,6 +174,19 @@ test('quiet cards are grouped into one silent notification on their own channel'
   assert.equal(sent.channelId, 'ankita-cards');
   assert.equal(sent.sound, null);
   assert.equal(sent.data.kind, 'card');
+  assert.equal(sent.data.reasonId, 'r1', 'the first card id is the tap contract');
+  assert.equal(sent.data.sessionId, '', 'grouped cards do not guess a thread');
   assert.deepEqual(sent.data.cards.map(card => card.id), ['r1', 'r2']);
   assert.match(sent.body, /Build failed on main \+1 more/);
+});
+
+test('a single quiet card carries its thread for a cold-start tap', async t => {
+  const f = fixture({ cardGroupMs: 5 });
+  t.after(f.close);
+  f.push.register('d1', { token: TOKEN, scope: 'all' });
+  f.push.notifyCards([{ id: 'r9', reason: 'Toni replied', urgency: 'silent', threadId: 'chief' }]);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  const sent = f.calls[0].body;
+  assert.equal(sent.data.reasonId, 'r9');
+  assert.equal(sent.data.sessionId, 'chief');
 });
