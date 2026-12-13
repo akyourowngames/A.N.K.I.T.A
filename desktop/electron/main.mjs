@@ -536,18 +536,15 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
   const { fromIsland } = assertOwnSender(event, { main: window, island });
   const current = requiredEngine();
   if (action === 'initialize') {
-    // Local data paints the window; the provider handshake continues in the
-    // background and announces completion through status/settings events.
     const started = performance.now();
-    await current.initLocal();
-    void current.init().catch(() => {});
+    await current.init();
     current.browserPlugins.extensionService = () => captureService(current);
     void captureService(current).then(() => current.browserPlugins.syncExtension()).catch(() => {}); // Restore the paired connection without blocking startup.
     try { await current.schedule().start(); }
     catch (error) { current.emit({ type: 'scheduler-error', message: error.message }); }
     installTray();
-    // One boot timing line: local-ready is what the window actually waited for.
-    console.log(`[perf] initialize local-ready in ${Math.round(performance.now() - started)} ms`);
+    // One boot timing line: ready is what the window actually waited for.
+    console.log(`[perf] initialize ready in ${Math.round(performance.now() - started)} ms`);
     return {
       teammates: current.listTeammates(),
       models: current.listModels(),
