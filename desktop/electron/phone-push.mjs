@@ -6,6 +6,7 @@ import {
   PUSH_SCOPE, PUSH_LABEL_CHARS, PUSH_TIMEOUT_MS, PUSH_RESPONSE_BYTES, PUSH_RECEIPT_URL,
   PUSH_RECEIPT_DELAY_MS, PUSH_TICK_MS,
 } from '../shared/phone-pairing.mjs';
+import { CALL_REASON_LIMITS } from '../shared/call-reason.mjs';
 
 const STORE_VERSION = 1;
 const PRIVATE_MODE = 0o600;
@@ -16,12 +17,13 @@ const TICKET_LIMIT = 50;
  * over the authenticated companion route; alerts carry no message text.
  */
 export class PhonePush {
-  constructor({ file, engine, teammates, deviceFor, watching = () => false, computer = '', fetcher = globalThis.fetch, now = Date.now }) {
+  constructor({ file, engine, teammates, deviceFor, watching = () => false, owned = () => false, computer = '', fetcher = globalThis.fetch, now = Date.now, cardGroupMs = CALL_REASON_LIMITS.CARD_GROUP_MS }) {
     this.file = file;
     this.engine = engine;
     this.teammatesOf = teammates;
     this.deviceFor = deviceFor;
     this.watching = watching;
+    this.owned = owned;
     this.computer = computer;
     this.fetcher = fetcher;
     this.now = now;
@@ -29,6 +31,9 @@ export class PhonePush {
     this.dedupe = new Map();
     this.unsubscribe = null;
     this.timer = null;
+    this.cardQueue = [];
+    this.cardTimer = null;
+    this.cardGroupMs = cardGroupMs;
   }
 
   #load() {
@@ -55,6 +60,8 @@ export class PhonePush {
   close() {
     try { this.unsubscribe?.(); } catch {}
     if (this.timer) clearInterval(this.timer);
+    if (this.cardTimer) clearTimeout(this.cardTimer);
+    this.cardTimer = null;
     this.timer = null;
     this.unsubscribe = null;
   }
@@ -85,7 +92,7 @@ export class PhonePush {
   }
 
   /** Ring the phone for an incoming call. High priority, still inside the hourly cap. */
-  notifyCall({ callId, threadId = '', caller = 'Ankita', message = '' } = {}) {
+  notifyCall({ callId, threadId = '', caller = 'Ankita', message = '', reason = null } = {}) {
     const now = this.now();
     const recipients = this.data.tokens.filter(token => {
       if (now - (token.hourStart || 0) >= 3600000) { token.hourStart = now; token.hourCount = 0; }
@@ -96,15 +103,59 @@ export class PhonePush {
       title: 'Ankita is calling',
       body: `${String(caller).slice(0, PUSH_LABEL_CHARS)} · ${String(this.computer).slice(0, PUSH_LABEL_CHARS)}`,
       sound: 'default', priority: 'high',
-      data: { v: 1, kind: 'call', sessionId: threadId, callId, message: String(message || '').slice(0, 200) },
+      channelId: reason?.urgency === 'urgent' ? 'ankita-calls-urgent' : 'ankita-calls',
+      data: { v: 1, kind: 'call', sessionId: threadId, callId, message: String(message || '').slice(0, 200),
+        ...(reason ? {
+          reasonId: String(reason.id || '').slice(0, 64),
+          urgency: ['silent', 'normal', 'urgent'].includes(reason.urgency) ? reason.urgency : 'normal',
+          reason: String(reason.reason || '').slice(0, CALL_REASON_LIMITS.REASON_CHARS),
+        } : {}) },
     };
     for (const token of recipients) { token.hourCount = (token.hourCount || 0) + 1; void this.#deliver(token, payload); }
     this.#save();
     return true;
   }
 
+  /** Quiet reason cards, grouped so several updates become one silent alert. */
+  notifyCards(cards = []) {
+    if (!Array.isArray(cards) || !cards.length) return false;
+    for (const card of cards) {
+      if (!card || typeof card.id !== 'string') continue;
+      const urgency = card.urgency === 'urgent' ? 'urgent' : card.urgency === 'normal' ? 'normal' : 'silent';
+      this.cardQueue.push({ id: card.id.slice(0, 64), reason: String(card.reason || '').slice(0, CALL_REASON_LIMITS.REASON_CHARS), urgency, threadId: String(card.threadId || '').slice(0, 64) });
+    }
+    this.cardQueue = this.cardQueue.slice(-8);
+    if (this.cardTimer) return true;
+    this.cardTimer = setTimeout(() => { this.cardTimer = null; void this.#flushCards(); }, this.cardGroupMs);
+    this.cardTimer.unref?.();
+    return true;
+  }
+
+  async #flushCards() {
+    const cards = this.cardQueue.splice(0).slice(-4);
+    if (!cards.length) return;
+    const now = this.now();
+    const recipients = this.data.tokens.filter(token => {
+      if (now - (token.hourStart || 0) >= 3600000) { token.hourStart = now; token.hourCount = 0; }
+      return (token.hourCount || 0) < PUSH_MAX_PER_HOUR;
+    });
+    if (!recipients.length) return;
+    const more = cards.length > 1 ? ` +${cards.length - 1} more` : '';
+    const payload = {
+      title: 'Ankita has an update',
+      body: `${cards[0].reason.slice(0, PUSH_LABEL_CHARS)}${more}`,
+      sound: null, priority: 'normal', channelId: 'ankita-cards',
+      data: { v: 2, kind: 'card', sessionId: cards.length === 1 ? cards[0].threadId : '', reasonId: cards[0].id, cards: cards.map(card => ({ id: card.id, reason: card.reason, urgency: card.urgency })) },
+    };
+    for (const token of recipients) { token.hourCount = (token.hourCount || 0) + 1; void this.#deliver(token, payload); }
+    this.#save();
+  }
+
   handle(event) {
     if (!event || typeof event.threadId !== 'string') return;
+    // A rule that owns this kind of alert replaces the generic push entirely.
+    // Ownership is declared by rules, never by listener order or event races.
+    if ((event.type === 'approval-request' && this.owned('approval')) || (event.type === 'turn-end' && this.owned('finished'))) return;
     if (event.type === 'approval-request') {
       if (event.routineId) return;
       this.#notify('approval', event.threadId, `approval:${event.threadId}:${event.requestId || ''}`);

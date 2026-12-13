@@ -761,7 +761,8 @@ export class DesktopEngine {
   createChannelPairing(channel, senderId) { return this.channels.createPairing(channel, senderId); }
 
   listModels() { return (this.models || []).map(({ id, name, vendor, context, tools }) => ({ id, name, vendor, context, tools })); }
-  getStartupProfile() { loadSkills(); return startupProfile.format(); }
+  getStartupProfile() { loadSkills(); return `${startupProfile.format()}
+${startupProfile.firstUseReport()}`; }
   listSkills() {
     const disabled = new Set(this.desktopSettings.data.disabledSkills || []);
     return loadSkills().map(({ name, description, suggestedTools, body }) => ({ name, description, suggestedTools, body, enabled: !disabled.has(name) }));

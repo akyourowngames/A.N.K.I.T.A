@@ -1,4 +1,5 @@
 import { inQuietHours, localClock } from './notify.mjs';
+import { recentWithin, rollDay } from './delivery-policy.mjs';
 import { HEARTBEAT_COOLDOWN_MINUTES, HEARTBEAT_DAILY_LIMIT, HEARTBEAT_HELD_LIMIT, HEARTBEAT_REASON, JOB_SUMMARY_MAX_CHARS } from './job-policy.mjs';
 
 export const HEARTBEAT_CARD_VERSION = 1; // Bumped only when the payload meaning changes.
@@ -108,9 +109,8 @@ function deliveryText(card, held) {
 export function heartbeatPolicy(routine, parsed, { now = new Date(), timeZone, quietHours = '', dailyLimit = HEARTBEAT_DAILY_LIMIT, cooldownMinutes = HEARTBEAT_COOLDOWN_MINUTES } = {}) {
   const state = heartbeatState(routine);
   const day = localClock(now, timeZone).date;
-  const sent = state.day === day ? state.sent : 0; // A local day rollover restores the budget.
-  const cutoff = now.getTime() - Math.max(0, Number(cooldownMinutes) || 0) * MINUTE_MS;
-  const recent = state.recent.filter(item => Date.parse(item.at) > cutoff).slice(-HEARTBEAT_HELD_LIMIT);
+  const sent = rollDay(state, day).sent; // A local day rollover restores the budget.
+  const recent = recentWithin(state.recent, now.getTime(), Math.max(0, Number(cooldownMinutes) || 0) * MINUTE_MS, HEARTBEAT_HELD_LIMIT);
   const quiet = inQuietHours(quietHours, now, timeZone);
   const held = state.held;
   const base = { v: HEARTBEAT_CARD_VERSION, day, sent, last: state.last, recent, held };
