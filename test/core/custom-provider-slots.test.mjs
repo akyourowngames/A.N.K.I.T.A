@@ -7,7 +7,7 @@ import path from 'node:path';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'custom-provider-slots-test'));
 process.env.CONFIG_DIR = path.join(temp, 'config');
 const { loadConfig, CONFIG_DIR } = await import('../../src/core/config.mjs');
-const { applyCustomProviderSelection, customProviderSlots, resolveCustomProvider } = await import('../../src/core/custom-providers.mjs');
+const { applyCustomProviderSelection, customProviderModelEntries, customProviderSlots, parseCustomProviderSelector, resolveCustomProvider } = await import('../../src/core/custom-providers.mjs');
 const { connectCustomProvider } = await import('../../src/core/bootstrap.mjs');
 assert.equal(CONFIG_DIR, process.env.CONFIG_DIR, 'CONFIG_DIR should match process.env');
 test.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -177,4 +177,29 @@ test('empty env results in empty slots', () => {
   assert.equal(config.customProvider5ApiBase, '');
   assert.equal(config.customProvider5ApiKey, '');
   assert.deepEqual(customProviderSlots(config), []);
+});
+
+test('selectors accept slots with a model and reject lookalikes', () => {
+  assert.deepEqual(parseCustomProviderSelector('custom2'), { index: 2, model: '' });
+  assert.deepEqual(parseCustomProviderSelector('CUSTOM2/mistral:7b'), { index: 2, model: 'mistral:7b' });
+  assert.deepEqual(parseCustomProviderSelector('custom5:foo'), { index: 5, model: 'foo' });
+  assert.equal(parseCustomProviderSelector('custom0'), null);
+  assert.equal(parseCustomProviderSelector('custom6'), null);
+  assert.equal(parseCustomProviderSelector('custom'), null);
+  assert.equal(parseCustomProviderSelector('gpt-4o'), null);
+});
+
+test('model picker entries list only configured slots', () => {
+  writeEnv(
+    'CUSTOM_1_NAME=One',
+    'CUSTOM_1_API_BASE=http://one.example/v1',
+    'CUSTOM_1_MODEL=model-one',
+    'CUSTOM_3_NAME=Three',
+    'CUSTOM_3_API_BASE=http://three.example/v1',
+  );
+  const config = loadConfig(path.join(temp, '.env'));
+  assert.deepEqual(customProviderModelEntries(config), [
+    { id: 'custom1/model-one', name: 'model-one', vendor: 'One', context: null, tools: null, customProvider: 'custom1', apiBase: 'http://one.example/v1' },
+    { id: 'custom3', name: 'Three · auto', vendor: 'Three', context: null, tools: null, customProvider: 'custom3', apiBase: 'http://three.example/v1' },
+  ]);
 });
