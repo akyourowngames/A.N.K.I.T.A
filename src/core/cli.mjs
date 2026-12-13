@@ -46,6 +46,7 @@ import { SchedulerOwnership } from '../automation/scheduler-ownership.mjs';
 import { SCHEDULER_LOCK_FILENAME, SCHEDULER_TICK_MS } from '../automation/job-policy.mjs';
 import { describeCron } from "../automation/cron.mjs";
 import { pickModel, resolveProvider } from "./provider.mjs";
+import { applyCustomProviderSelection, CUSTOM_PROVIDER_NAME, customProviderSlots, resolveCustomProvider } from './custom-providers.mjs';
 import { createVoiceBrain, createAcknowledgements, createVoiceMicrophone, createVoiceReportSpeech, voiceReplyForSpeech } from './voice-session.mjs';
 import { captureVoiceContext, runVoiceWorker } from './voice-worker.mjs';
 import { VoiceJobs } from '../automation/voice-jobs.mjs';
@@ -54,7 +55,7 @@ import { createVoiceNarrator } from './voice-narrator.mjs';
 import { VoiceTaskStore, renderVoiceTask, voiceTaskReport, voiceTaskCommand, VOICE_TASK_COMMAND } from '../automation/voice-task.mjs';
 import { VOICE_TASK_DIRECTORY, VOICE_PROGRESS_POLL_MS, VOICE_FINAL_STATES, VOICE_BARGE_GUARD_MS } from '../automation/voice-task-policy.mjs';
 import { configuredSecrets } from './redact.mjs';
-import { createSession } from "./bootstrap.mjs";
+import { connectCustomProvider, createSession } from "./bootstrap.mjs";
 import { sanitizeMessages } from "./history.mjs";
 import { Agent } from "./agent.mjs";
 import { SUBAGENT_EVENT, SUBAGENT_PARENT_TARGET, SUBAGENT_MESSAGE_LABELS } from './subagents/registry.mjs';
@@ -368,7 +369,9 @@ export async function main({ voiceIO = {} } = {}) {
   ensureDirs();
 
   let config = loadConfig();
-  if (opts.model) config.model = opts.model;
+  // --model accepts both a plain model id and a custom-slot selector
+  // (custom3 / custom3/<model>), so one flag can switch endpoint and model.
+  if (opts.model && !applyCustomProviderSelection(config, opts.model)) config.model = opts.model;
   if (opts.maxTokens) { config.maxTokens = opts.maxTokens; config.maxTokensExplicit = true; }
   if (opts.tools === false) config.tools = false;
   if (opts.yes) config.autoApprove = true;
@@ -1560,12 +1563,37 @@ export async function main({ voiceIO = {} } = {}) {
             .join("  ");
           term.line(`  ${m.id.padEnd(30)} ${c.dim((m.vendor || "").padEnd(12))} ${marks}`);
         }
+        for (const slot of customProviderSlots(config)) {
+          term.line(c.dim(`  ${slot.id.padEnd(30)} ${slot.name}  ${slot.model || "(auto model)"}`));
+        }
         term.line("");
         break;
 
       case "/model": {
         if (!arg) {
           term.line(c.dim(`  current: ${agent.model}`));
+          for (const slot of customProviderSlots(config)) term.line(c.dim(`  ${slot.id}  ${slot.name}  ${slot.apiBase}`));
+          break;
+        }
+        const slot = resolveCustomProvider(config, arg);
+        if (slot) {
+          try {
+            const connection = await connectCustomProvider({ slot, config, model: slot.model, useTools: agent.useTools });
+            config.provider = CUSTOM_PROVIDER_NAME;
+            config.apiBase = slot.apiBase;
+            config.apiKey = slot.apiKey;
+            config.model = connection.model;
+            config.customProvider = slot;
+            if (!config.contextWindowExplicit && connection.picked.context) config.contextWindow = connection.picked.context;
+            agent.client = connection.client;
+            agent.model = connection.model;
+            agent.contextWindow = config.contextWindow;
+            // Same array the /models listing and the completer close over.
+            models.splice(0, models.length, ...connection.models);
+            term.line(c.dim(`  provider → ${slot.name} (${slot.id})`) + `  model → ${agent.model}`);
+          } catch (err) {
+            term.line(c.red(`  ${err.message}`));
+          }
           break;
         }
         try {

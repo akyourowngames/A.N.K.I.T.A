@@ -7,12 +7,24 @@ import path from 'node:path';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'custom-provider-slots-test'));
 process.env.CONFIG_DIR = path.join(temp, 'config');
 const { loadConfig, CONFIG_DIR } = await import('../../src/core/config.mjs');
+const { applyCustomProviderSelection, customProviderSlots, resolveCustomProvider } = await import('../../src/core/custom-providers.mjs');
+const { connectCustomProvider } = await import('../../src/core/bootstrap.mjs');
 assert.equal(CONFIG_DIR, process.env.CONFIG_DIR, 'CONFIG_DIR should match process.env');
-test.after(() => { fs.rmSync(temp, { recursive: true, force: true }); fs.rmSync(path.join(os.homedir(), '.copilot-chat-cli', 'config.env'), { force: true }); });
+test.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+
+// loadConfig layers the global config.env over process.env, so a file left by
+// an earlier test would leak into the next one. Every test starts from empty.
+const envFile = path.join(CONFIG_DIR, 'config.env');
+const writeEnv = (...lines) => {
+  fs.mkdirSync(CONFIG_DIR, { recursive: true });
+  fs.writeFileSync(envFile, lines.join('\n'));
+};
+test.beforeEach(() => {
+  fs.rmSync(envFile, { force: true });
+});
 
 test('backwards compatibility: API_BASE/API_KEY treated as slot 1', () => {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(path.join(CONFIG_DIR, 'config.env'), 'API_BASE=http://localhost:11434/v1\nAPI_KEY=secret\n');
+  writeEnv('API_BASE=http://localhost:11434/v1', 'API_KEY=secret');
   const config = loadConfig(path.join(temp, '.env'));
   assert.equal(config.customProvider1Name, 'Custom provider 1');
   assert.equal(config.customProvider1ApiBase, 'http://localhost:11434/v1');
@@ -32,8 +44,7 @@ test('backwards compatibility: API_BASE/API_KEY treated as slot 1', () => {
 });
 
 test('CUSTOM_1_* through CUSTOM_5_* env vars are parsed', () => {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(path.join(CONFIG_DIR, 'config.env'), [
+  writeEnv(
     'CUSTOM_1_NAME=Ollama',
     'CUSTOM_1_API_BASE=http://localhost:11434/v1',
     'CUSTOM_1_API_KEY=ollama-key',
@@ -49,7 +60,7 @@ test('CUSTOM_1_* through CUSTOM_5_* env vars are parsed', () => {
     'CUSTOM_5_NAME=',
     'CUSTOM_5_API_BASE=',
     'CUSTOM_5_API_KEY=',
-  ].join('\n'));
+  );
   const config = loadConfig(path.join(temp, '.env'));
   assert.equal(config.customProvider1Name, 'Ollama');
   assert.equal(config.customProvider1ApiBase, 'http://localhost:11434/v1');
@@ -69,14 +80,13 @@ test('CUSTOM_1_* through CUSTOM_5_* env vars are parsed', () => {
 });
 
 test('CUSTOM_1_* takes precedence over API_BASE/API_KEY', () => {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(path.join(CONFIG_DIR, 'config.env'), [
+  writeEnv(
     'CUSTOM_1_NAME=MyCustom',
     'CUSTOM_1_API_BASE=http://custom.example/v1',
     'CUSTOM_1_API_KEY=custom-key',
     'API_BASE=http://other.example/v1',
     'API_KEY=other-key',
-  ].join('\n'));
+  );
   const config = loadConfig(path.join(temp, '.env'));
   assert.equal(config.customProvider1Name, 'MyCustom');
   assert.equal(config.customProvider1ApiBase, 'http://custom.example/v1');
@@ -86,19 +96,70 @@ test('CUSTOM_1_* takes precedence over API_BASE/API_KEY', () => {
 });
 
 test('partially filled slots default missing fields', () => {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(path.join(CONFIG_DIR, 'config.env'), [
+  writeEnv(
     'CUSTOM_1_NAME=Partial',
     'CUSTOM_1_API_BASE=http://example.com/v1',
-  ].join('\n'));
+  );
   const config = loadConfig(path.join(temp, '.env'));
   assert.equal(config.customProvider1Name, 'Partial');
   assert.equal(config.customProvider1ApiBase, 'http://example.com/v1');
   assert.equal(config.customProvider1ApiKey, '');
 });
 
+test('selecting slot 3 resolves its key and base', () => {
+  writeEnv(
+    'CUSTOM_3_NAME=LocalThree',
+    'CUSTOM_3_API_BASE=http://localhost:11435/v1',
+    'CUSTOM_3_API_KEY=slot-three-key',
+    'CUSTOM_3_MODEL=llama3',
+  );
+  const config = loadConfig(path.join(temp, '.env'));
+  assert.deepEqual(customProviderSlots(config).map(slot => slot.id), ['custom3']);
+
+  // `custom3` uses the slot's configured model; `custom3/<model>` overrides it.
+  const slot = resolveCustomProvider(config, 'custom3');
+  assert.equal(slot.name, 'LocalThree');
+  assert.equal(slot.apiBase, 'http://localhost:11435/v1');
+  assert.equal(slot.apiKey, 'slot-three-key');
+  assert.equal(slot.model, 'llama3');
+  assert.equal(resolveCustomProvider(config, 'custom3/mistral').model, 'mistral');
+
+  // Applying the selector points the session at slot 3 exactly like API_BASE.
+  const selected = applyCustomProviderSelection(config, 'custom3');
+  assert.equal(selected.id, 'custom3');
+  assert.equal(config.provider, 'custom');
+  assert.equal(config.apiBase, 'http://localhost:11435/v1');
+  assert.equal(config.apiKey, 'slot-three-key');
+  assert.equal(config.model, 'llama3');
+
+  // Unknown, out-of-range and unconfigured selectors are not slot selections.
+  assert.equal(resolveCustomProvider(config, 'custom6'), null);
+  assert.equal(resolveCustomProvider(config, 'custom2'), null);
+  assert.equal(resolveCustomProvider(config, 'gpt-4o'), null);
+});
+
+test('connecting a slot uses its key/base and trusts an empty model list', async () => {
+  writeEnv(
+    'CUSTOM_3_NAME=LocalThree',
+    'CUSTOM_3_API_BASE=http://localhost:11435/v1',
+    'CUSTOM_3_API_KEY=slot-three-key',
+  );
+  const config = loadConfig(path.join(temp, '.env'));
+  const slot = resolveCustomProvider(config, 'custom3/my-model');
+  let options;
+  class FakeClient {
+    constructor(input) { options = input; }
+    async models() { return []; }
+  }
+  const connection = await connectCustomProvider({ slot, config, model: slot.model, useTools: true, CompatibleClientClass: FakeClient });
+  assert.equal(options.apiBase, 'http://localhost:11435/v1');
+  assert.equal(options.apiKey, 'slot-three-key');
+  assert.equal(options.model, 'my-model');
+  assert.equal(connection.model, 'my-model');
+  assert.deepEqual(connection.models, []);
+});
+
 test('empty env results in empty slots', () => {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
   const config = loadConfig(path.join(temp, '.env'));
   assert.equal(config.customProvider1Name, '');
   assert.equal(config.customProvider1ApiBase, '');
@@ -115,4 +176,5 @@ test('empty env results in empty slots', () => {
   assert.equal(config.customProvider5Name, '');
   assert.equal(config.customProvider5ApiBase, '');
   assert.equal(config.customProvider5ApiKey, '');
+  assert.deepEqual(customProviderSlots(config), []);
 });

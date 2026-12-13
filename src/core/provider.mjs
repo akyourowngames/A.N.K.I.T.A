@@ -1,4 +1,5 @@
 import { fetchWithRetry } from "./net.mjs";
+import { CUSTOM_PROVIDER_NAME } from './custom-providers.mjs';
 import { declaredVision, declaredFree, declaredContext } from './model-capabilities.mjs';
 
 /**
@@ -203,6 +204,11 @@ export function resolveProvider(name) {
   const key = String(name || "").trim().toLowerCase();
   if (!key || key === "copilot") {
     return { name: "copilot", label: "GitHub Copilot", apiBase: "", apiKey: "", defaultModel: "", keyless: false };
+  }
+  // A custom endpoint has no preset: its base URL, key and model come from
+  // config (API_BASE/API_KEY or a CUSTOM_n_* slot), so the caller fills them in.
+  if (key === CUSTOM_PROVIDER_NAME) {
+    return { name: CUSTOM_PROVIDER_NAME, label: "Custom provider", apiBase: "", apiKey: "", defaultModel: "", keyless: false };
   }
   const preset = PROVIDERS[key];
   if (!preset) return null;

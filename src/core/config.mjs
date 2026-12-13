@@ -10,6 +10,7 @@ import { BASETEN_BASE_URL, BASETEN_DEFAULT_MODEL, BASETEN_DEFAULT_TOKENS, BASETE
 import { VOICE_TASK_LIMIT, VOICE_JOB_SPEAK_MIN_INTERVAL_MS, VOICE_SPEECH_GAP_MS, VOICE_JOB_WAIT_UPDATE_MS, VOICE_MAX_PARALLEL_JOBS, VOICE_PARALLEL_JOBS_LIMIT } from '../automation/voice-task-policy.mjs';
 import { defaultRegistry } from '../channels/core/registry.mjs';
 import { CHANNEL_SETTINGS_FILE } from '../channels/core/contract.mjs';
+import { CUSTOM_PROVIDER_ENV, CUSTOM_PROVIDER_FIELDS, CUSTOM_PROVIDER_SLOTS, customProviderConfigKey, customProviderId } from './custom-providers.mjs';
 
 export const CONFIG_DIR = process.env.CONFIG_DIR || path.join(os.homedir(), ".copilot-chat-cli");
 export const PERSONALITY_FILE = path.join(CONFIG_DIR, PERSONALITY_FILENAME); // Local editable speaking style, separate from memories.
@@ -462,21 +463,26 @@ export function loadConfig(envPath = path.join(process.cwd(), ".env"), { globalE
     voiceProvider: (pick("VOICE_PROVIDER") || DEFAULTS.voiceProvider).trim().toLowerCase(),
     // Named custom provider slots, max 5. CUSTOM_1_* through CUSTOM_5_*.
     // Existing API_BASE/API_KEY are treated as slot 1 for backwards compatibility.
-    customProvider1Name: pick("CUSTOM_1_NAME") || (pick("API_BASE") ? "Custom provider 1" : ""),
-    customProvider1ApiBase: pick("CUSTOM_1_API_BASE") || pick("API_BASE") || "",
-    customProvider1ApiKey: pick("CUSTOM_1_API_KEY") || pick("API_KEY") || "",
-    customProvider2Name: pick("CUSTOM_2_NAME") || "",
-    customProvider2ApiBase: pick("CUSTOM_2_API_BASE") || "",
-    customProvider2ApiKey: pick("CUSTOM_2_API_KEY") || "",
-    customProvider3Name: pick("CUSTOM_3_NAME") || "",
-    customProvider3ApiBase: pick("CUSTOM_3_API_BASE") || "",
-    customProvider3ApiKey: pick("CUSTOM_3_API_KEY") || "",
-    customProvider4Name: pick("CUSTOM_4_NAME") || "",
-    customProvider4ApiBase: pick("CUSTOM_4_API_BASE") || "",
-    customProvider4ApiKey: pick("CUSTOM_4_API_KEY") || "",
-    customProvider5Name: pick("CUSTOM_5_NAME") || "",
-    customProvider5ApiBase: pick("CUSTOM_5_API_BASE") || "",
-    customProvider5ApiKey: pick("CUSTOM_5_API_KEY") || "",
+    // The flat fields stay for older callers; `customProviders` is the same data
+    // as an array so selection code never hand-indexes five copies.
+    ...(() => {
+      const slots = [];
+      for (let index = 1; index <= CUSTOM_PROVIDER_SLOTS; index++) {
+        const read = (field) => pick(`CUSTOM_${index}_${CUSTOM_PROVIDER_ENV[field]}`);
+        const legacy = index === 1 ? { name: pick("API_BASE") ? "Custom provider 1" : "", apiBase: pick("API_BASE") || "", apiKey: pick("API_KEY") || "" } : { name: "", apiBase: "", apiKey: "" };
+        slots.push({
+          id: customProviderId(index),
+          index,
+          name: read("name") || legacy.name,
+          apiBase: read("apiBase") || legacy.apiBase,
+          apiKey: read("apiKey") || legacy.apiKey,
+          model: read("model") || "",
+        });
+      }
+      const flat = Object.fromEntries(slots.flatMap(slot =>
+        CUSTOM_PROVIDER_FIELDS.map(field => [customProviderConfigKey(slot.index, field), slot[field]])));
+      return { ...flat, customProviders: slots };
+    })(),
     voiceModel: pick("VOICE_MODEL") || DEFAULTS.voiceModel,
     voiceApiBase: pick("VOICE_API_BASE") || DEFAULTS.voiceApiBase,
     voiceApiKey: pick("VOICE_API_KEY") || DEFAULTS.voiceApiKey,
