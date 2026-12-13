@@ -6,6 +6,7 @@ import { safeTarget } from './capture-args.mjs';
 
 const JPEG_PREFIX = 'data:image/jpeg;base64,';
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const AUDIO_STATE_CHARS = 140; // Characters: whole "error: ..." lines reach the phone uncut.
 const SOURCES = new Set(CALL_SOURCES);
 
 /**
@@ -176,7 +177,7 @@ export class PhoneCalls {
     if (kind === 'offer' && !payload?.sdp) throw new Error('The call offer is missing.');
     if (!this.audio && kind === 'offer' && this.createAudio) {
       this.audio = this.createAudio({ call: { ...this.call }, sendSignal: (signalKind, signalPayload) => this.#queueSignal(signalKind, signalPayload),
-        onState: state => { this.audioState = String(state || 'off').slice(0, 24); this.#publish(); } });
+        onState: state => { this.audioState = String(state || 'off').slice(0, AUDIO_STATE_CHARS); this.#publish(); } });
     }
     if (!this.audio) throw Object.assign(new Error('Call audio is not ready on this computer.'), { status: 503 });
     const result = await this.audio.signal(kind, payload);
@@ -191,7 +192,10 @@ export class PhoneCalls {
   pollSignals(device, after = 0) {
     this.#requireActive(device);
     const cursor = Number.isSafeInteger(after) && after >= 0 ? after : 0;
-    return { signals: this.signals.filter(item => item.n > cursor), cursor: this.signalSeq };
+    // The phone paints a mic meter from this, so "did my voice arrive?" is
+    // something the person can see, not guess.
+    const audio = { state: this.audioState, level: Math.round(Number(this.audio?.level) || 0), gate: Math.round(Number(this.audio?.gate) || 0) };
+    return { signals: this.signals.filter(item => item.n > cursor), cursor: this.signalSeq, audio };
   }
   deviceGone(deviceId) {
     if (this.call && this.call.deviceId === deviceId) void this.end('phone-disconnected');

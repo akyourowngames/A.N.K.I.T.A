@@ -9,11 +9,32 @@ import { decodeUlaw, encodeUlaw, pcmToWav, rms, ULAW_FRAME_SAMPLES, ULAW_SAMPLE_
 
 const codec = () => new RTCRtpCodecParameters({ mimeType: 'audio/PCMU', clockRate: 8000, channels: 1, payloadType: 0 });
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function connected(phone, label) {
+  await new Promise((resolve, reject) => {
+    const started = Date.now();
+    const check = () => {
+      if (phone.connectionState === 'connected') return resolve();
+      if (Date.now() - started > 10000) return reject(new Error(`${label} never connected (${phone.connectionState})`));
+      setTimeout(check, 50);
+    };
+    check();
+  });
+}
 
 function tonePcm(ms = 300, frequency = 440, amplitude = 6000) {
   const samples = Math.floor((ULAW_SAMPLE_RATE * ms) / 1000);
   const pcm = new Int16Array(samples);
   for (let i = 0; i < samples; i++) pcm[i] = Math.round(amplitude * Math.sin((2 * Math.PI * frequency * i) / ULAW_SAMPLE_RATE));
+  return pcm;
+}
+/** Speech-shaped audio: a 440 Hz carrier with a 4.5 Hz wobble, so the level keeps moving. */
+function speechPcm(ms = 300, amplitude = 1200) {
+  const samples = Math.floor((ULAW_SAMPLE_RATE * ms) / 1000);
+  const pcm = new Int16Array(samples);
+  for (let i = 0; i < samples; i++) {
+    const envelope = 0.7 + 0.3 * Math.sin((2 * Math.PI * 4.5 * i) / ULAW_SAMPLE_RATE);
+    pcm[i] = Math.round(amplitude * envelope * Math.sin((2 * Math.PI * 440 * i) / ULAW_SAMPLE_RATE));
+  }
   return pcm;
 }
 
@@ -100,6 +121,95 @@ test('a spoken turn flows phone → STT → engine → TTS → phone over real W
   assert.deepEqual(synthesized, ['Hi from Ankita.']);
   assert.ok(states.includes('thinking') && states.includes('speaking'), states.join(','));
   assert.equal(incoming.every(size => size === ULAW_FRAME_SAMPLES), true, 'replies arrive as 20 ms PCMU frames');
+});
+
+test('quiet speech on a phone held away still opens a turn', { timeout: 30000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-call-soft-'));
+  const sent = [], signals = [];
+  const engine = { sent, send(id, text) { sent.push(text); }, async waitForTurn() { await wait(10); },
+    loadThread() { return [{ role: 'assistant', content: 'The folder is on your desk.' }]; } };
+  const call = new CallAudio({ engine, getConfig: () => ({ sarvamApiKey: 'fixture' }), threadId: 'chief', wavDirectory: directory,
+    sendSignal: (kind, payload) => signals.push({ kind, payload }), transcribe: async () => ({ text: 'where is the folder' }),
+    synthesizePcm: async () => Buffer.alloc(0) });
+  t.after(async () => { await call.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+
+  const phone = new RTCPeerConnection({ codecs: { audio: [codec()] } });
+  const sender = await phone.addTrack(new MediaStreamTrack({ kind: 'audio', id: 'soft-mic' }));
+  t.after(async () => { await phone.close(); });
+  phone.onIceCandidate.subscribe(candidate => { if (candidate) call.signal('ice', { candidate: typeof candidate.toJSON === 'function' ? candidate.toJSON() : candidate }).catch(() => {}); });
+  await phone.setLocalDescription(await phone.createOffer());
+  await call.signal('offer', { sdp: phone.localDescription.sdp });
+  const answer = signals.find(item => item.kind === 'answer');
+  await phone.setRemoteDescription({ type: 'answer', sdp: answer.payload.sdp });
+  for (const item of signals.filter(signal => signal.kind === 'ice')) await phone.addIceCandidate(item.payload.candidate).catch(() => {});
+  await connected(phone, 'soft-mic phone');
+
+  // A soft, moving voice: peak frames ≈ 850, steady frames well under the old
+  // fixed 800 gate — the old code never accumulated a full 240 ms above it.
+  const speech = encodeUlaw(speechPcm(900, 1200));
+  for (let offset = 0; offset < speech.length; offset += ULAW_FRAME_SAMPLES) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: offset / ULAW_FRAME_SAMPLES, timestamp: offset, ssrc: 321 }, speech.subarray(offset, offset + ULAW_FRAME_SAMPLES)));
+    await wait(20);
+  }
+  for (let frame = 0; frame < 45; frame++) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: 2000 + frame, timestamp: 8000 + frame * ULAW_FRAME_SAMPLES, ssrc: 321 }, encodeUlaw(new Int16Array(ULAW_FRAME_SAMPLES))));
+    await wait(20);
+  }
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out: sent=${JSON.stringify(sent)} level=${call.level} gate=${call.gate}`)), 8000);
+    const check = () => { if (sent.length) { clearTimeout(timer); resolve(); } else setTimeout(check, 50); };
+    check();
+  });
+  assert.deepEqual(sent, ['where is the folder']);
+});
+
+test('steady room noise raises the floor and speech has to clear it', { timeout: 30000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-call-hum-'));
+  const sent = [], signals = [];
+  const engine = { sent, send(id, text) { sent.push(text); }, async waitForTurn() { await wait(10); },
+    loadThread() { return [{ role: 'assistant', content: 'Done.' }]; } };
+  const call = new CallAudio({ engine, getConfig: () => ({ sarvamApiKey: 'fixture' }), threadId: 'chief', wavDirectory: directory,
+    sendSignal: (kind, payload) => signals.push({ kind, payload }), transcribe: async () => ({ text: 'turn on the lamp' }),
+    synthesizePcm: async () => Buffer.alloc(0) });
+  t.after(async () => { await call.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+
+  const phone = new RTCPeerConnection({ codecs: { audio: [codec()] } });
+  const sender = await phone.addTrack(new MediaStreamTrack({ kind: 'audio', id: 'hum-mic' }));
+  t.after(async () => { await phone.close(); });
+  phone.onIceCandidate.subscribe(candidate => { if (candidate) call.signal('ice', { candidate: typeof candidate.toJSON === 'function' ? candidate.toJSON() : candidate }).catch(() => {}); });
+  await phone.setLocalDescription(await phone.createOffer());
+  await call.signal('offer', { sdp: phone.localDescription.sdp });
+  const answer = signals.find(item => item.kind === 'answer');
+  await phone.setRemoteDescription({ type: 'answer', sdp: answer.payload.sdp });
+  for (const item of signals.filter(signal => signal.kind === 'ice')) await phone.addIceCandidate(item.payload.candidate).catch(() => {});
+  await connected(phone, 'hum-mic phone');
+
+  // A steady fan hum (RMS ≈ 304) for 1.5 s: the floor learns it, no turn opens.
+  const hum = encodeUlaw(tonePcm(1500, 120, 430));
+  for (let offset = 0; offset < hum.length; offset += ULAW_FRAME_SAMPLES) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: offset / ULAW_FRAME_SAMPLES, timestamp: offset, ssrc: 654 }, hum.subarray(offset, offset + ULAW_FRAME_SAMPLES)));
+    await wait(20);
+  }
+  await wait(900);
+  assert.deepEqual(sent, [], 'room noise alone never becomes a request');
+  assert.ok(call.noiseFloor > 200, `the floor followed the hum (${Math.round(call.noiseFloor)})`);
+
+  // A clear, moving voice over the same hum still lands.
+  const speech = encodeUlaw(speechPcm(800, 3400));
+  for (let offset = 0; offset < speech.length; offset += ULAW_FRAME_SAMPLES) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: 3000 + offset / ULAW_FRAME_SAMPLES, timestamp: 9000 + offset, ssrc: 654 }, speech.subarray(offset, offset + ULAW_FRAME_SAMPLES)));
+    await wait(20);
+  }
+  for (let frame = 0; frame < 45; frame++) {
+    await sender.sendRtp(new RtpPacket({ payloadType: 0, sequenceNumber: 4000 + frame, timestamp: 30000 + frame * ULAW_FRAME_SAMPLES, ssrc: 654 }, encodeUlaw(new Int16Array(ULAW_FRAME_SAMPLES))));
+    await wait(20);
+  }
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out: sent=${JSON.stringify(sent)} floor=${Math.round(call.noiseFloor)}`)), 8000);
+    const check = () => { if (sent.length) { clearTimeout(timer); resolve(); } else setTimeout(check, 50); };
+    check();
+  });
+  assert.deepEqual(sent, ['turn on the lamp']);
 });
 
 test('quiet noise and trivial transcripts never become turns', { timeout: 30000 }, async t => {

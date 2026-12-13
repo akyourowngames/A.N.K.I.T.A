@@ -104,10 +104,11 @@ test('device enumeration keeps cameras apart from microphones', () => {
 });
 
 test('a phone offer starts audio once, answers queue for polling, and bad signals are refused', async t => {
-  let created = 0, audio = null;
+  let created = 0, audio = null, onState = null;
   const { call } = fixture(t, {
-    createAudio: ({ sendSignal }) => {
+    createAudio: ({ sendSignal, onState: pushState }) => {
       created += 1;
+      onState = pushState;
       audio = { sendSignal, close: async () => { audio.closed = true; }, signal: async (kind, payload) => ({ answered: kind === 'offer', kind, sdpSeen: payload.sdp }) };
       return audio;
     },
@@ -120,10 +121,14 @@ test('a phone offer starts audio once, answers queue for polling, and bad signal
   assert.equal(result.answered, true);
   audio.sendSignal('answer', { sdp: 'v=0 answer' });
   audio.sendSignal('ice', { candidate: { candidate: 'abc' } });
+  audio.level = 512; audio.gate = 300;
   const polled = call.pollSignals({ id: 'phone-1' }, 0);
   assert.deepEqual(polled.signals.map(item => item.kind), ['answer', 'ice']);
   assert.equal(polled.cursor, 2);
+  assert.deepEqual(polled.audio, { state: 'waiting', level: 512, gate: 300 }, 'the poll carries the live mic meter');
   assert.equal(call.pollSignals({ id: 'phone-1' }, 2).signals.length, 0);
+  onState('error: Add your Sarvam key in Voice settings for call audio.');
+  assert.equal(call.viewerState().audio, 'error: Add your Sarvam key in Voice settings for call audio.', 'whole error lines reach the phone');
   await assert.rejects(call.signal({ id: 'phone-1' }, { kind: 'renegotiate', payload: {} }), /Unsupported call signal/);
   await call.end('done');
   assert.equal(audio.closed, true, 'audio closes with the call');

@@ -8,7 +8,14 @@ import { decodeUlaw, encodeUlaw, pcmToWav, rms, ulawFrames, ULAW_SAMPLE_RATE, UL
 import { transcribeAudio, synthesizeSarvam, chooseSarvamLanguage, resolveSarvamSpeaker } from '../../src/channels/voice.mjs';
 
 const CODEC = () => new RTCRtpCodecParameters({ mimeType: 'audio/PCMU', clockRate: ULAW_SAMPLE_RATE, channels: 1, payloadType: 0 });
-const SPEECH_RMS = 800; // µ-law decoded amplitude: above room noise and a phone speaker's quiet tail.
+const SPEECH_FLOOR_RMS = 300; // µ-law decoded amplitude: quiet-but-clear speech in a silent room clears this.
+const NOISE_RATIO = 3; // Speech must stand this far above the tracked room-noise floor.
+const NOISE_MIN_RMS = 60; // The floor never sinks below line hiss.
+const NOISE_CEILING_RMS = 1000; // Rooms are loud, voices are louder: the floor never chases a clear voice.
+const NOISE_RISE = 0.08; // Per steady frame: a fan or hum becomes the floor within ~200 ms.
+const NOISE_FALL = 0.2; // Per frame: the floor drops back fast once the room goes quiet.
+const LEVEL_WINDOW = 8; // Frames (160 ms) used to tell a steady hum from a moving voice.
+const STEADY_SPREAD = 0.3; // Peak-to-trough under 30% of the peak means the sound is steady.
 const BARGE_RMS = 2400; // Only a genuinely loud voice over the reply counts as barge-in.
 const MIN_SPEECH_MS = 240; // Sustained speech before a segment opens; kills clicks and single pops.
 const SILENCE_MS = 700; // Milliseconds of quiet that close one spoken turn.
@@ -58,6 +65,10 @@ export class CallAudio {
     this.segment = []; this.speechMs = 0; this.silenceMs = 0; this.leadMs = 0;
     this.inSpeech = false; this.busy = false; this.outSpeaking = false;
     this.echoUntil = 0; this.bargeMs = 0;
+    // The gate follows the room instead of a fixed bar: quiet rooms let quiet
+    // voices through, and a steady fan or hum is learned instead of gating you.
+    this.noiseFloor = NOISE_MIN_RMS; this.level = 0; this.gate = SPEECH_FLOOR_RMS;
+    this.recentLevels = [];
     this.counters = { inFrames: 0, outFrames: 0, utterances: 0, skipped: { trivial: 0, duplicate: 0, busy: 0 } };
     this.lastText = ''; this.lastTurnAt = 0;
     this.sequence = 0; this.timestamp = 0; this.ssrc = Math.floor(Math.random() * 0xffffff) + 1;
@@ -119,6 +130,7 @@ export class CallAudio {
     const level = rms(samples);
     const frameMs = (samples.length / ULAW_SAMPLE_RATE) * 1000;
     this.counters.inFrames += 1;
+    this.level = level;
     // Our own voice and the room's echo must never become a new request.
     if (this.outSpeaking) {
       this.bargeMs = level > BARGE_RMS ? this.bargeMs + frameMs : 0;
@@ -130,7 +142,21 @@ export class CallAudio {
       return;
     }
     if (this.now() < this.echoUntil) return;
-    const speech = level > SPEECH_RMS;
+    this.recentLevels.push(level);
+    if (this.recentLevels.length > LEVEL_WINDOW) this.recentLevels.shift();
+    const gate = Math.max(SPEECH_FLOOR_RMS, this.noiseFloor * NOISE_RATIO);
+    this.gate = gate;
+    if (!this.inSpeech) {
+      const peak = Math.max(...this.recentLevels);
+      const steady = this.recentLevels.length >= LEVEL_WINDOW && peak - Math.min(...this.recentLevels) < peak * STEADY_SPREAD;
+      // Non-speech frames teach the floor what this room sounds like: a steady
+      // hum anywhere under a clear voice, or anything below the gate, counts.
+      if ((level <= gate || (steady && level <= NOISE_CEILING_RMS))) {
+        const target = Math.max(NOISE_MIN_RMS, level);
+        this.noiseFloor += (target - this.noiseFloor) * (target > this.noiseFloor ? NOISE_RISE : NOISE_FALL);
+      }
+    }
+    const speech = level > gate;
     if (speech) {
       this.speechMs += frameMs; this.silenceMs = 0;
       if (!this.inSpeech && this.speechMs < MIN_SPEECH_MS) return; // a click, not a voice

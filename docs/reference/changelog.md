@@ -7,6 +7,21 @@ the tree but not yet packaged.
 
 ## Unreleased
 
+### Call audio that follows the room
+
+The 2.8.0 speech floor of 800 was measured against a loud test tone, not a
+phone held at arm's length: audio reached the desktop (`inFrames` climbed) but
+no utterance ever opened, so a spoken sentence never became a turn. The desk
+side now tracks a noise floor from non-speech frames, learns a steady hum or
+fan within about 200 ms, and opens speech just above the room instead of at a
+fixed bar. The phone reads the live level and stage from the existing signal
+poll (no new route), paints a small mic meter under the call status, and shows
+"Heard you — thinking…" while a transcript runs. Audio state errors keep their
+whole sentence on the phone instead of the first 24 characters. Verified by
+the call-audio suite: soft modulated speech opens one turn, a steady hum opens
+none and raises the floor, a clear voice over the hum still lands, and the
+echo-barge-in guard is unchanged.
+
 ## 2.7.6 — 2026-11-27
 
 ### Model-aware recaps and parallel-agent messages
