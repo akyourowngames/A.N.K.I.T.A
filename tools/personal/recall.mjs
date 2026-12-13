@@ -3,7 +3,7 @@ import { PROFILE_FILE, PROJECTS_FILE, MEMORY_INDEX_FILE } from '../../src/core/c
 import { ProfileStore } from '../../src/memory/profile.mjs';
 import { ProjectStore } from '../../src/memory/projects.mjs';
 import { getEmbeddings } from '../../src/memory/embeddings.mjs';
-import { effectiveConfidence, isStale, MILLISECONDS_PER_DAY, tokens } from '../../src/memory/memory-similarity.mjs';
+import { confirmationDate, effectiveConfidence, isStale, MILLISECONDS_PER_DAY, tokens } from '../../src/memory/memory-similarity.mjs';
 
 export const name = 'recall';
 export const description = 'Consult saved context before personalized advice or questions about the user/past work. Searches facts, project memory and session summaries. Interpret candidates semantically; empty query browses. Paginate before claiming absence.';
@@ -22,7 +22,7 @@ function collect(args, ctx) {
   const projects = personalOnly ? null : new ProjectStore(ctx.projectsFile || PROJECTS_FILE).load();
   const filter = args.project === 'personal' ? 'personal' : args.project ? projects.find(args.project)?.id : null;
   if (args.project && !filter) throw new Error('unknown project');
-  const rows = profile.facts.map(f => ({ type: 'personal', id: f.id, text: f.text, kind: f.kind, at: f.lastRecalledAt || f.updatedAt || f.createdAt,
+  const rows = profile.facts.map(f => ({ type: 'personal', id: f.id, text: f.text, kind: f.kind, at: confirmationDate(f),
     lastRecalledAt: f.lastRecalledAt, lastReadOnlyRecalledAt: f.lastReadOnlyRecalledAt,
     readOnlyRecallCount: f.readOnlyRecallCount, source: f.source,
     confidence: f.confidence, effectiveConfidence: effectiveConfidence(f, { staleDays: ctx.config?.memoryStaleDays }),
