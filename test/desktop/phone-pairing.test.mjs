@@ -75,6 +75,7 @@ async function makePairing(t, { engine, directory }, options = {}) {
     safeStorage: SAFE_STORAGE,
     engine,
     calls: options.calls ?? null,
+    reasons: options.reasons ?? null,
     addresses: options.addresses ?? [TEST_LAN_ADDRESS],
     hostname: 'ankita-test',
     emit: event => events.push(event),
@@ -750,6 +751,31 @@ test('call routes ring, answer, stream a frame and reject smuggled fields', asyn
   assert.equal(caps.json.calls, true);
   const ended = await call(service, '/calls/end', { method: 'POST', token: phone.token, body: {} });
   assert.equal(ended.json.call.phase, 'idle');
+});
+
+test('reason cards are listed and actions resolve through the paired phone', async t => {
+  const { engine, directory } = await makeEngine(t);
+  const received = [];
+  const reasons = {
+    list: () => [{ id: 'reason-1', reason: 'Build failed on main', detail: '2 failures', urgency: 'urgent', chips: [], actions: ['approve', 'decline', 'snooze', 'text'], delivery: 'ring', at: new Date().toISOString(), expiresAt: new Date().toISOString() }],
+    stateView: () => ({ presence: 'away', quietHours: '', spent: { normal: 0, urgent: 0 }, caps: { normal: 3, urgent: 3 }, held: 0, rulesEnabled: 1, mode: 'auto' }),
+    listProposals: () => [],
+    act: async (id, action) => { received.push([id, action]); return id === 'reason-1' ? { status: 'resolved', reason: { id: 'reason-1', threadId: 'chief' } } : { status: 'not-found' }; },
+  };
+  const { service } = await makePairing(t, { engine, directory }, { reasons });
+  const phone = await pair(service);
+  assert.equal((await call(service, '/calls/reasons')).status, 401, 'reason cards need the device token');
+  const listed = await call(service, '/calls/reasons', { token: phone.token });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.json.reasons.length, 1);
+  assert.equal(listed.json.reasons[0].urgency, 'urgent');
+  assert.equal(listed.json.state.caps.normal, 3);
+  const resolved = await call(service, '/calls/act', { method: 'POST', token: phone.token, body: { reasonId: 'reason-1', action: 'approve' } });
+  assert.equal(resolved.status, 200);
+  assert.deepEqual(received[0], ['reason-1', 'approve']);
+  assert.equal((await call(service, '/calls/act', { method: 'POST', token: phone.token, body: { reasonId: 'reason-1', action: 'explode' } })).status, 400, 'only known actions');
+  assert.equal((await call(service, '/calls/act', { method: 'POST', token: phone.token, body: { reasonId: 'reason-1', action: 'approve', extra: true } })).status, 400, 'unknown fields are rejected');
+  assert.equal((await call(service, '/calls/act', { method: 'POST', token: phone.token, body: { reasonId: 'reason-2', action: 'approve' } })).status, 404, 'a stale reason loses politely');
 });
 
 test('the live stream authenticates, pushes frame lines and ends with the call', async t => {

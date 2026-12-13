@@ -122,7 +122,7 @@ export class PhonePush {
     for (const card of cards) {
       if (!card || typeof card.id !== 'string') continue;
       const urgency = card.urgency === 'urgent' ? 'urgent' : card.urgency === 'normal' ? 'normal' : 'silent';
-      this.cardQueue.push({ id: card.id.slice(0, 64), reason: String(card.reason || '').slice(0, CALL_REASON_LIMITS.REASON_CHARS), urgency });
+      this.cardQueue.push({ id: card.id.slice(0, 64), reason: String(card.reason || '').slice(0, CALL_REASON_LIMITS.REASON_CHARS), urgency, threadId: String(card.threadId || '').slice(0, 64) });
     }
     this.cardQueue = this.cardQueue.slice(-8);
     if (this.cardTimer) return true;
@@ -145,7 +145,7 @@ export class PhonePush {
       title: 'Ankita has an update',
       body: `${cards[0].reason.slice(0, PUSH_LABEL_CHARS)}${more}`,
       sound: null, priority: 'normal', channelId: 'ankita-cards',
-      data: { v: 2, kind: 'card', cards: cards.map(card => ({ id: card.id, reason: card.reason, urgency: card.urgency })) },
+      data: { v: 2, kind: 'card', sessionId: cards.length === 1 ? cards[0].threadId : '', cards: cards.map(card => ({ id: card.id, reason: card.reason, urgency: card.urgency })) },
     };
     for (const token of recipients) { token.hourCount = (token.hourCount || 0) + 1; void this.#deliver(token, payload); }
     this.#save();

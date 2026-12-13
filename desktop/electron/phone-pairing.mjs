@@ -9,6 +9,7 @@ import forge from 'node-forge';
 import QRCode from 'qrcode';
 import { PhonePush } from './phone-push.mjs';
 import { RESUMABLE_TASK_STATES } from '../shared/assistant.mjs';
+import { CALL_REASON_ACTIONS } from '../shared/call-reason.mjs';
 import {
   PHONE_PAIRING_PROTOCOL_VERSION, PHONE_PAIRING_ROOT,
   INVITATION_TTL_MS, INVITATION_CODE_ALPHABET, INVITATION_CODE_LENGTH,
@@ -1188,6 +1189,27 @@ export class PhonePairing {
         callId(input.id);
         this.#rate(device, 'call');
         reply(200, { call: await this.calls.setSource(device, input.source) }); return;
+      }
+      if (pathname === PHONE_ROUTES.callReasons && request.method === 'GET') {
+        if (url.search) throw httpError(400, 'Unsupported reason query.');
+        if (!this.reasons) throw httpError(503, 'Call reasons are not ready on this computer yet.');
+        this.#rate(device, 'read');
+        reply(200, { reasons: this.reasons.list(), state: this.reasons.stateView(), proposals: this.reasons.listProposals() });
+        return;
+      }
+      if (pathname === PHONE_ROUTES.callAct && request.method === 'POST') {
+        const input = await this.#readBody(request);
+        const actions = Object.values(CALL_REASON_ACTIONS);
+        if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['reasonId', 'action'].includes(key))
+          || typeof input.reasonId !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(input.reasonId) || !actions.includes(input.action)) {
+          throw httpError(400, 'Unsupported reason action.');
+        }
+        if (!this.reasons) throw httpError(503, 'Call reasons are not ready on this computer yet.');
+        this.#rate(device, 'call');
+        const result = await this.reasons.act(input.reasonId, input.action);
+        if (['approve', 'decline'].includes(input.action) && result.reason) this.#audit(device, 'approval', { sessionId: result.reason.threadId || null, outcome: input.action });
+        reply(result.status === 'resolved' ? 200 : result.status === 'conflict' ? 409 : result.status === 'invalid' ? 400 : 404, result);
+        return;
       }
       if (pathname === PHONE_ROUTES.callFrame && request.method === 'GET') {
         if (url.search) throw httpError(400, 'Unsupported call frame query.');
