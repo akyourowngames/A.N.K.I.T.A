@@ -1740,3 +1740,21 @@ html[data-theme="slate"] .search-box { background: #1e2931; }
 .chatgpt-native-apps input { width: 14px; height: 14px; accent-color: var(--gold-light); }
 @media (max-width: 900px) { .chatgpt-connection > header { flex-wrap: wrap; } .chatgpt-status { margin-left: 53px; } .chatgpt-pairing-link { flex-wrap: wrap; } }
 @media (max-width: 700px) { .chatgpt-browser-choices { grid-template-columns: 1fr; } .chatgpt-chat-picker { grid-template-columns: 1fr; } .chatgpt-connection-body { padding: 14px; } .chatgpt-danger-link { margin-left: 0; } }
+
+/* Phone call strip: calm, persistent, never a takeover. */
+.call-banner { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 70;
+  display: flex; align-items: center; gap: 10px; max-width: min(720px, calc(100vw - 24px));
+  padding: 8px 12px; border-radius: 14px; background: var(--panel, #1c1c1e); color: var(--text, #f2f2f2);
+  border: 1px solid var(--border, rgba(255,255,255,0.14)); box-shadow: 0 10px 30px rgba(0,0,0,0.28); }
+.call-banner-dot { width: 8px; height: 8px; border-radius: 50%; background: #4ade80; flex: none; }
+.call-ringing .call-banner-dot { background: #fbbf24; animation: call-pulse 1.6s ease-in-out infinite; }
+@keyframes call-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.call-banner-copy { display: flex; flex-direction: column; min-width: 0; }
+.call-banner-copy strong { font-size: 13px; font-weight: 600; }
+.call-banner-copy small { font-size: 11px; opacity: 0.72; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.call-banner-frame { width: 56px; height: 42px; object-fit: cover; border-radius: 8px; flex: none; }
+.call-banner-action { flex: none; border: 1px solid var(--border, rgba(255,255,255,0.14)); background: transparent;
+  color: inherit; border-radius: 9px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.call-banner-action:hover { background: rgba(255,255,255,0.07); }
+.call-banner-end { border-color: rgba(248,113,113,0.5); color: #fca5a5; }
+@media (prefers-reduced-motion: reduce) { .call-ringing .call-banner-dot { animation: none; } }

@@ -178,10 +178,10 @@ export function tmpVoiceFile(ext) {
  * Each device's "Alternative name" line follows its own name line, so pair
  * them line-by-line — otherwise interleaved video devices shift the alts.
  */
-export function parseMicList(stderr) {
+export function parseDevices(stderr, kind) {
   const devices = [];
   let pending = null;
-  for (const line of String(stderr).split(/\r?\n/)) {
+  for (const line of String(stderr).split(String.fromCharCode(10))) {
     const dev = line.match(/"([^"]+)"\s*\((audio|video)\)/);
     if (dev) {
       pending = { name: dev[1], kind: dev[2], alt: "" };
@@ -194,8 +194,10 @@ export function parseMicList(stderr) {
       pending = null;
     }
   }
-  return devices.filter((d) => d.kind === "audio").map(({ name, alt }) => ({ name, alt }));
+  return devices.filter((d) => d.kind === kind).map(({ name, alt }) => ({ name, alt }));
 }
+
+export function parseMicList(stderr) { return parseDevices(stderr, "audio"); }
 
 export async function listMicrophones() {
   const args =
@@ -210,6 +212,31 @@ export async function listMicrophones() {
     child.on("close", () => resolve(stderr));
   });
   return parseMicList(out);
+}
+
+// Capture tools frequently register a virtual webcam (OBS, EShare, DroidCam).
+// A call must prefer the real hardware camera unless the owner picks otherwise.
+const VIRTUAL_CAMERA = /virtual|obs|eshare|manycam|snap\s*camera|droidcam|epoccam|iriun|ndi|screen capture/i;
+
+export function pickCamera(devices = []) {
+  const list = devices.filter(device => device && typeof device.name === 'string');
+  const physical = list.filter(device => !VIRTUAL_CAMERA.test(device.name));
+  return physical.find(device => /integrated|webcam|usb|camera/i.test(device.name)) || physical[0] || list[0] || null;
+}
+
+export async function listCameras() {
+  const args =
+    process.platform === "win32"
+      ? ["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]
+      : ["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""];
+  const out = await new Promise((resolve) => {
+    const child = spawn("ffmpeg", args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr?.on("data", (d) => (stderr += d.toString()));
+    child.on("error", () => resolve(""));
+    child.on("close", () => resolve(stderr));
+  });
+  return parseDevices(out, "video");
 }
 
 export async function detectMic(preferred = "") {

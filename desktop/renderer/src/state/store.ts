@@ -1,4 +1,4 @@
-import type { BackgroundTask, ChatMessage, EngineEvent, Model, Teammate, Routine } from '../../../shared/wire';
+import type { BackgroundTask, CallStateView, ChatMessage, EngineEvent, Model, Teammate, Routine } from '../../../shared/wire';
 import { COMPACTION_ROW_PREFIX } from '../../../shared/compaction.mjs';
 import type { Compat } from '../../../shared/version.mjs';
 import type { SubagentState } from '../../../shared/subagent-state.mjs';
@@ -34,6 +34,10 @@ export type State = {
   // Results that finished while the owning teammate was busy. They wait for the
   // turn to end; the jobs panel lists them so the work is visible immediately.
   deliveries: Record<string, PendingDelivery[]>;
+  // One phone call at a time: ringing or active, plus the latest phone snapshot.
+  call: CallStateView | null;
+  callPhoneFrame: string | null;
+  callEndedReason: string | null;
 };
 
 export const initialState: State = {
@@ -41,7 +45,7 @@ export const initialState: State = {
   phase: 'starting', chrome: 'custom', teammates: [], models: [], settings: null,
   selectedId: null, threads: {}, running: {}, runningSource: {}, loadedSkills: {}, unread: {}, usage: {}, subagents: {}, approvals: [],
   tasks: {},
-  deviceCode: null, error: null, compat: null, compatDismissed: false, deliveries: {},
+  deviceCode: null, error: null, compat: null, compatDismissed: false, deliveries: {}, call: null, callPhoneFrame: null, callEndedReason: null,
 };
 
 type Action =
@@ -90,6 +94,9 @@ export function reducer(state: State, action: Action): State {
   if (action.type === 'compat-dismissed') return { ...state, compatDismissed: true };
 
   const event = action.event;
+  if (event.type === 'call-state') return { ...state, call: event.call,
+    callPhoneFrame: event.phoneFrame || (event.call.phase === 'active' ? state.callPhoneFrame : null),
+    callEndedReason: event.endedReason && event.call.phase === 'idle' ? event.endedReason : state.callEndedReason };
   if (event.type === 'schedule-changed') return { ...state, jobs: event.jobs };
   // Live run progress: the panel shows the step as it happens. No chat traffic.
   if (event.type === 'routine-run-start') return {

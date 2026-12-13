@@ -10,7 +10,8 @@ export type IslandHomeView =
   | 'finished'
   | 'note'
   | 'prompt'
-  | 'settings';
+  | 'settings'
+  | 'call';
 
 // Default routing rule (approvals → approval, running → overview, else empty)
 // lives in desktop/electron/island.mjs as islandDefaultView() with tests;
