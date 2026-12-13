@@ -706,6 +706,7 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     case 'pluginsConnect': return current.plugins.connect(payload);
     case 'pluginsDisconnectAccount': return current.plugins.disconnectAccount(payload);
     case 'pluginsDisconnectService': return current.plugins.disconnectService(payload);
+    case 'pluginsSetServicePolicy': return current.plugins.setServicePolicy(payload);
     case 'pluginsRefresh': return current.refreshPlugins();
     case 'mcpOverview': return current.mcpDesktop.overview();
     case 'mcpSearch': return current.mcpDesktop.search(payload);

@@ -321,7 +321,7 @@ export class DesktopEngine {
     this.channelsFile = channelsFile;
     this.telegramBotFactory = telegramBotFactory;
     this.composioFile = composioFile;
-    this.plugins = new DesktopPlugins({ getConfig: () => this.config || {}, storeFile: composioFile, isLive: () => Boolean(this.mcp?.has?.('composio')) });
+    this.plugins = new DesktopPlugins({ getConfig: () => this.config || {}, storeFile: composioFile, isLive: () => Boolean(this.mcp?.has?.('composio')), getPolicy: () => this.mcp?.tiers });
     this.sessionsDir = sessionsDir;
     this.projectsFile = projectsFile;
     this.envPath = envPath;

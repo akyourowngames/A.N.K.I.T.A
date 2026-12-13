@@ -50,7 +50,7 @@ export const MCP_ACTIONS = ["list", "add", "remove", "enable", "disable", "reloa
 /** Sub-actions that take a configured server id as their argument. */
 export const MCP_ID_ACTIONS = ["remove", "enable", "disable", "reload"];
 export const BROWSER_ACTIONS = ["list", "enable isolated", "enable local", "disable isolated", "disable local"];
-export const COMPOSIO_ACTIONS = ["status", "list", "accounts", "search", "connect", "disconnect", "reload", "tiers", "allow", "always", "deny"];
+export const COMPOSIO_ACTIONS = ["status", "list", "accounts", "search", "connect", "disconnect", "reload", "tiers", "allow", "ask", "always", "deny", "default"];
 
 import { CHANNEL_COMMAND, CHANNEL_ACTIONS } from '../channels/commands.mjs';
 

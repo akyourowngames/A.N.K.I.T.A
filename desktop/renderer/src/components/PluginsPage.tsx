@@ -14,6 +14,18 @@ const featured = ['gmail', 'google_drive', 'googledrive', 'github', 'slack', 'no
 
 function title(slug: string) { return slug.replace(/[_-]+/g, ' ').replace(/\b\w/g, char => char.toUpperCase()); }
 
+// Plain words for the four approval tiers (issue #43). Index is the tier number.
+const TIER_TEXT = ['runs without asking', 'asks first', 'always asks first, even with auto-approve on', 'is blocked'];
+function tierText(tier: number) { return TIER_TEXT[tier] || 'asks first'; }
+function policySummary(policy: PluginService['policy'] | undefined) {
+  if (!policy) return '';
+  if (policy.tier === 3) return 'Blocked';
+  if (policy.tier === 0) return 'Allowed without asking';
+  if (policy.tier === 2) return 'Always asks';
+  if (policy.tier === 1) return 'Asks before actions';
+  return policy.writeTier === 2 ? 'Changes always ask' : policy.writeTier === 1 ? 'Asks before changes' : 'Allowed';
+}
+
 function PluginLogo({ slug, label, logo }: { slug: string; label: string; logo?: string }) {
   const [broken, setBroken] = useState(false);
   // Composio's CDN mark when we have one; the curated marks and monogram below
@@ -149,6 +161,17 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
     finally { setActing(null); }
   };
 
+  const setServicePolicy = async (slug: string, policy: string) => {
+    if (acting) return;
+    setActing(slug); setError(''); setNotice('');
+    try {
+      const result = await window.ankita.invoke<{ slug: string; policy: PluginService['policy'] }>('pluginsSetServicePolicy', { slug, policy });
+      setOverview(current => current?.services[slug] ? { ...current, services: { ...current.services, [slug]: { ...current.services[slug], policy: result.policy } } } : current);
+      setNotice(policy === 'default' ? `${lookup(slug).label} is back on the default rule.` : `${lookup(slug).label} rule saved.`);
+    } catch (cause) { setError(cleanErrorMessage(cause)); }
+    finally { setActing(null); }
+  };
+
   const renderRow = (card: PluginCard) => {
     const service = services[card.slug];
     const connected = Boolean(service?.connected);
@@ -159,6 +182,7 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
         <span className="plugin-row-copy"><strong>{card.label}</strong><small>{card.blurb || 'Connect and use this app with Ankita'}</small></span>
       </button>
       {connected && <span className="plugin-row-state">Connected</span>}
+      {connected && service?.policy && <span className="plugin-row-state policy">{policySummary(service.policy)}</span>}
       {pending && !connected && <span className="plugin-row-state pending">Connecting</span>}
       <button type="button" className="plugin-row-action" onClick={() => connected || pending || card.noAuth ? setSelected(card.slug) : void connect(card.slug)} disabled={acting === card.slug} aria-label={connected ? `Manage ${card.label}` : pending ? `View ${card.label} connection` : card.noAuth ? `View ${card.label}` : `Connect ${card.label}`} title={connected ? 'Manage' : pending ? 'Connecting' : card.noAuth ? 'View' : 'Connect'}><Icon name={connected || pending || card.noAuth ? 'arrowRight' : 'plus'} size={17} /></button>
     </div>;
@@ -210,6 +234,19 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
       <div className="plugins-drawer-body"><PluginLogo slug={detail.slug} label={detail.label} logo={detail.logo} /><h2 id="plugin-detail-title">{detail.label}</h2><p>{detail.blurb || 'Bring this app into your Ankita workspace.'}</p>
         <div className={`plugins-detail-status ${service?.connected ? 'connected' : ''}`}><i />{service?.connected ? 'Connected' : service?.pending || awaiting === detail.slug ? 'Waiting for authorization' : detail.noAuth ? 'Available without sign-in' : 'Not connected'}</div>
         {service?.accounts.length ? <div className="plugins-accounts"><h3>Connected accounts</h3>{service.accounts.map(account => <div className="plugins-account" key={account.id}><span><strong>{account.alias || account.id}</strong><small>{account.status.toLowerCase()}</small></span><button type="button" onClick={() => setConfirm({ slug: detail.slug, accountId: account.id, name: account.alias || account.id })}>Disconnect</button></div>)}</div> : null}
+        {service?.connected && service.policy && <div className="plugins-policy"><h3>What Ankita can do</h3>
+          <p>Reading and searching {tierText(service.policy.readTier)}.</p>
+          <p>Sending, posting, editing and deleting {tierText(service.policy.writeTier)}.</p>
+          <p className="plugins-policy-source">{service.policy.source === 'your rule' ? 'This is your rule for this app.' : 'No rule set by you yet. The default keeps changes behind an ask.'}</p>
+          <label htmlFor="plugin-policy">Rule for {detail.label}</label>
+          <select id="plugin-policy" className="settings-select" value={service.policy.policy ?? 'default'} disabled={acting === detail.slug} onChange={event => void setServicePolicy(detail.slug, event.target.value)}>
+            <option value="default">Use the default rule</option>
+            <option value="allow">Allow everything without asking</option>
+            <option value="ask">Ask before every action</option>
+            <option value="always">Always ask, even with auto-approve on</option>
+            <option value="deny">Block this app completely</option>
+          </select>
+        </div>}
         {!detail.noAuth && !(service?.connected && !service.accounts.length) && <div className="plugins-connect-form"><h3>{service?.accounts.length ? 'Add another account' : 'Connect an account'}</h3><label htmlFor="plugin-alias">Account label <span>optional</span></label><input id="plugin-alias" value={alias} onChange={event => setAlias(event.target.value)} maxLength={64} placeholder="e.g. Work or Personal" /><button type="button" className="settings-primary" onClick={() => void connect(detail.slug)} disabled={acting === detail.slug}>{acting === detail.slug ? 'Opening…' : 'Connect in browser'} <Icon name="external" size={14} /></button></div>}
         {service?.accounts.length && service.accounts.length > 1 ? <button type="button" className="plugins-disconnect-all" onClick={() => setConfirm({ slug: detail.slug, name: detail.label })}>Disconnect all accounts</button> : null}
         {awaiting === detail.slug && <p className="plugins-awaiting">Waiting for authorization. You can return here after finishing in the browser.</p>}
