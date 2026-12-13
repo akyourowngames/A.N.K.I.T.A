@@ -12,7 +12,8 @@ import { TierPolicy } from '../../src/integrations/mcp-tiers.mjs';
 import { ComposioGrantStore } from '../../src/integrations/composio-oauth.mjs';
 import { SecretHistory } from './secret-history.mjs';
 import { migrateSecrets, migrationMarker } from '../../src/security/secret-migration.mjs';
-import { createSession } from '../../src/core/bootstrap.mjs';
+import { connectCustomProvider, createSession } from '../../src/core/bootstrap.mjs';
+import { CUSTOM_PROVIDER_NAME, customProviderModelEntries, parseCustomProviderSelector, resolveCustomProvider } from '../../src/core/custom-providers.mjs';
 import { modelContextWindow } from '../../src/core/model-capabilities.mjs';
 import { McpManager } from '../../src/integrations/mcp-manager.mjs';
 import { McpStore } from '../../src/integrations/mcp-store.mjs';
@@ -638,6 +639,16 @@ export class DesktopEngine {
   }
 
   async saveDesktopSettings(patch) {
+    // A custom-slot entry from the model picker is a provider change, not just
+    // a model id: resolve the slot first so the rest of the save reconnects to
+    // its endpoint with a concrete model.
+    if (typeof patch?.model === 'string') {
+      const slot = resolveCustomProvider(this.config, patch.model);
+      if (slot) {
+        const connection = await connectCustomProvider({ slot, config: this.config, model: slot.model, useTools: this.config.tools });
+        patch = { ...patch, provider: CUSTOM_PROVIDER_NAME, customApiBase: slot.apiBase, customApiKey: slot.apiKey, model: connection.model };
+      }
+    }
     if (patch?.permissionMode === 'full' && !Number.isFinite(patch.permissionModeConfirmedAt) && !Number.isFinite(this.desktopSettings.data.permissionModeConfirmedAt)) throw new Error('Confirm full access before enabling it');
     const next = this.desktopSettings.preview(patch);
     const voiceSetupChanged = VOICE_SETTINGS_KEYS.some(key => Object.hasOwn(patch, key));
@@ -760,7 +771,13 @@ export class DesktopEngine {
   testChannel(channel, input = {}) { return this.channels.verify(channel, input); }
   createChannelPairing(channel, senderId) { return this.channels.createPairing(channel, senderId); }
 
-  listModels() { return (this.models || []).map(({ id, name, vendor, context, tools }) => ({ id, name, vendor, context, tools })); }
+  listModels() {
+    const activeBase = String(this.config?.apiBase || '').replace(/\/+$/, '');
+    const slots = customProviderModelEntries(this.config)
+      .filter(entry => entry.apiBase !== activeBase)
+      .map(({ id, name, vendor, context, tools }) => ({ id, name, vendor, context, tools }));
+    return [...(this.models || []).map(({ id, name, vendor, context, tools }) => ({ id, name, vendor, context, tools })), ...slots];
+  }
   getStartupProfile() { loadSkills(); return `${startupProfile.format()}
 ${startupProfile.firstUseReport()}`; }
   listSkills() {
@@ -998,7 +1015,16 @@ ${startupProfile.firstUseReport()}`; }
     this.emit({ type: 'teammates-changed' });
     return item;
   }
-  setModel(id, modelId) {
+  async setModel(id, modelId) {
+    const slot = resolveCustomProvider(this.config, modelId);
+    if (slot) {
+      const connection = await connectCustomProvider({ slot, config: this.config, model: slot.model, useTools: this.config.tools });
+      await this.saveDesktopSettings({ provider: CUSTOM_PROVIDER_NAME, customApiBase: slot.apiBase, customApiKey: slot.apiKey, model: connection.model });
+      const item = this.updateTeammate(id, { model: connection.model });
+      this.emit({ type: 'model-changed', threadId: id, model: connection.model });
+      return item;
+    }
+    if (parseCustomProviderSelector(modelId)) throw new Error('That custom provider slot is not configured');
     const found = this.models.find(model => model.id === modelId);
     if (!found) throw new Error('Model not found');
     if (this.config.tools && found.tools === false) throw new Error('This model cannot use tools');
