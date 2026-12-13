@@ -30,9 +30,11 @@ async function addWithChecks(s, args, ctx) {
   // A direct remember call is the user's own statement; only extraction, which
   // carries an evidence quote, is treated as an inference.
   const confidence = args.confidence ?? (args.source?.evidence ? INFERRED_CONFIDENCE : 1);
+  // Extraction carries an evidence quote and never counts as user confirmation.
+  const confirmed = !args.source?.evidence;
   // Exact duplicates are already merged by the store; skip the similarity pass.
   if (s.facts.some(f => f.text.trim().toLocaleLowerCase() === text.toLocaleLowerCase())) {
-    return { fact: s.add({ ...args, confidence }) };
+    return { fact: s.add({ ...args, confidence, confirmed }) };
   }
   const embedder = getEmbeddings(config, { cacheDir: ctx.embeddingCacheDir, fetchImpl: ctx.embeddingFetch });
   let match = null;
@@ -49,18 +51,18 @@ async function addWithChecks(s, args, ctx) {
     const target = new ProfileStore(s.file).load().facts.find(f => f.id === match.fact.id);
     // The fact vanished (forgotten) while the similarity check was in flight;
     // treat this as a new fact rather than failing the write.
-    if (!target) return { fact: s.add({ ...args, confidence }) };
+    if (!target) return { fact: s.add({ ...args, confidence, confirmed }) };
     // Never let older history overwrite wording the user stated more recently.
     const targetAt = Date.parse(target.source?.at || target.updatedAt || '');
     if (at !== null && Number.isFinite(targetAt) && targetAt > at) return { fact: target };
     // Same fact, clearer wording: keep one entry, keep its pin, record new evidence.
     const merged = s.update(target.id, { text, kind: args.kind || target.kind,
       always: args.always === undefined ? target.always : args.always,
-      source: args.source ?? target.source });
+      source: args.source ?? target.source }, { confirmed });
     return { fact: merged, merged: { from: target.text, score: round(match.score) } };
   }
   // A direct remember call is the user's own statement; extraction is a guess.
-  const fact = s.add({ ...args, confidence });
+  const fact = s.add({ ...args, confidence, confirmed });
   if (match?.kind === 'conflict') {
     try { s.flagConflict(fact.id, match.fact.id); } catch { /* flagging is advisory */ }
     return { fact, conflict: { id: match.fact.id, text: match.fact.text, score: round(match.score) } };

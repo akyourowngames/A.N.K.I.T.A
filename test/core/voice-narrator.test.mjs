@@ -54,3 +54,19 @@ test('narration distinguishes confirmed saving from a pending app launch without
   assert.ok(!JSON.stringify(data).includes('private/'));
   assert.match(prompt, /background/i);
 });
+
+test('narration counters say which limit bit: delivered, too long, repeat, timeout', async t => {
+  api.resetVoiceNarrationStats();
+  const narrator = api.createVoiceNarrator({ client: { baseUrl: 'https://fixture.invalid', headers: () => ({}) }, model: 'voice-model' });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: 'Saving the note to your folder now.' } }] }));
+  assert.match(await narrator({ kind: 'step', transcript: 'Save it', previousUpdate: 'saving the note to your folder now' }), /Saving the note/);
+  assert.equal(await narrator({ kind: 'step', transcript: 'Save it', previousUpdate: 'Saving the note to your folder now.' }), '', 'a repeat is skipped');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: `${'word '.repeat(60)}end.` } }] }));
+  assert.equal(await narrator({ kind: 'step', transcript: 'Long answer' }), '', 'an overlong line is dropped');
+  t.mock.method(globalThis, 'fetch', (_url, options) => new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason))));
+  const impatient = api.createVoiceNarrator({ client: { baseUrl: 'https://fixture.invalid', headers: () => ({}) }, model: 'voice-model', timeoutMs: 20 });
+  assert.equal(await impatient({ kind: 'step', transcript: 'Slow provider' }), '', 'a timeout fails silently');
+  const stats = api.voiceNarrationStats();
+  assert.equal(stats.delivered, 1); assert.equal(stats.repeat, 1); assert.equal(stats.length, 1); assert.equal(stats.timeout, 1);
+  assert.equal(stats.attempted, 4);
+});

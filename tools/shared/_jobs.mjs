@@ -1,14 +1,46 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { BoundedOutput } from './_shared.mjs';
 export const clamp = (value, fallback, min, max) => Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Math.floor(Number(value)))) : fallback;
 
-/** Byte cursors include bytes no longer retained by the bounded stream. */
+export const JOB_SPILL_LIMIT_BYTES = 64 * 1024 * 1024; // Bytes per job: bound disk use from a runaway command.
+const SPILL_MODE = 0o600; // POSIX owner-only; the temp directory is also created owner-only.
+const SPILL_DIR_MODE = 0o700;
+
+/** Byte cursors include bytes no longer retained by the bounded stream.
+ * With a spill path, the complete output (up to the spill limit) is also kept
+ * on disk so a rolled-over buffer never loses the middle of a long job. */
 export class JobOutput extends BoundedOutput {
-  constructor(maxBytes = 65536) { super(maxBytes); this.recent = Buffer.alloc(0); }
+  constructor(maxBytes = 65536, { spillPath = null, spillLimit = JOB_SPILL_LIMIT_BYTES } = {}) {
+    super(maxBytes);
+    this.recent = Buffer.alloc(0);
+    this.spillPath = spillPath || null;
+    this.spillLimit = spillLimit;
+    this.spillBytes = 0;
+    this.spillTruncated = false;
+    this.spillFd = null;
+    if (this.spillPath) {
+      fs.mkdirSync(path.dirname(this.spillPath), { recursive: true, mode: SPILL_DIR_MODE });
+      this.spillFd = fs.openSync(this.spillPath, 'wx', SPILL_MODE);
+    }
+  }
   append(chunk) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     super.append(bytes);
     this.recent = Buffer.concat([this.recent, bytes]).subarray(-this.maxBytes);
+    if (this.spillFd === null) return;
+    if (this.spillBytes + bytes.length > this.spillLimit) {
+      try { fs.writeSync(this.spillFd, `
+[output spill truncated at ${this.spillLimit} bytes]
+`); } catch {}
+      this.closeSpill();
+      this.spillTruncated = true;
+      return;
+    }
+    try { fs.writeSync(this.spillFd, bytes); this.spillBytes += bytes.length; }
+    catch { this.closeSpill(); this.spillTruncated = true; }
   }
+  closeSpill() { if (this.spillFd !== null) { try { fs.closeSync(this.spillFd); } catch {} this.spillFd = null; } }
   read(since = 0, maxBytes = 16384) {
     const wanted = clamp(since, 0, 0, this.total);
     const start = this.total - this.recent.length;
@@ -37,7 +69,9 @@ export function jobInfo(job) {
     signal: job.signal || null, started_at: new Date(job.startedAt).toISOString(),
     ended_at: job.endedAt ? new Date(job.endedAt).toISOString() : null, call_id: job.callId ?? null,
     stdin_open: !job.done && !!job.child?.stdin?.writable && !job.child.stdin.writableEnded,
-    ...(job.error ? { error: job.error } : {}), ...(job.timedOut ? { timed_out: true } : {}) };
+    ...(job.error ? { error: job.error } : {}), ...(job.timedOut ? { timed_out: true } : {}),
+    ...(job.out?.spillPath ? { output_file: job.out.spillPath, output_file_bytes: job.out.spillBytes,
+      ...(job.out.spillTruncated ? { output_file_truncated: true } : {}) } : {}) };
 }
 export function jobSnapshot(job, args = {}) {
   let since = args.since_offset ?? job.readOffset ?? 0;

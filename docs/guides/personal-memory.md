@@ -9,8 +9,9 @@ Personal memory keeps its existing stale and forget window settings. It now appl
 
 ## Recall age and confidence
 
-- `lastRecalledAt` is the age clock; `updatedAt` is the fallback for facts never recalled, followed by `createdAt` for older profiles.
-- `at` on a personal recall row now means last use, falling back to the last edit. This affects the recency tie-break as well as the forget window.
+- `lastConfirmedAt` is the age clock: the last user-facing save or update. Recall is not re-affirmation, so `lastRecalledAt` (usage) no longer keeps a fact fresh. Older records without the field fall back to `updatedAt`, then `createdAt`.
+- `remember` writes from a user request confirm the fact; consolidation extraction carries an evidence quote and does **not** confirm it. Pinning only toggles `always`; it never fakes a recent confirmation.
+- `at` on a personal recall row is the confirmation time. This affects the recency tie-break as well as the forget window, so a fact used every week but never restated still ages out; one restated recently keeps its authority.
 - Stored `confidence` is never rewritten by recall. `effectiveConfidence` stays at the stored value through the configured stale window, then smoothly approaches a 35% floor; the reducible part halves for each additional stale-window period. Pins, disabled windows, and facts without a usable date are not discounted.
 - Effective confidence breaks ties after lexical or semantic match strength. Recall output and automatic memory context include both confidence values.
 - Query matching ignores common filler words so a generic word such as “and” cannot match an unrelated summary and suppress the fallback that returns useful personal candidates.

@@ -12,8 +12,10 @@ import { ChannelsSettings } from './ChannelsSettings';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 import { VoiceSettings } from './voice/VoiceSettings';
 import { PermissionsSettings } from './PermissionsSettings';
+import { CallsSettings } from './CallsSettings';
+import { SkeletonBlock } from './Skeleton';
 
-export type SettingsTab = 'model' | 'providers' | 'profile' | 'images' | 'channels' | 'phone' | 'background' | 'permissions' | 'privacy' | 'appearance' | 'about' | 'voice' | 'personality';
+export type SettingsTab = 'model' | 'providers' | 'profile' | 'images' | 'channels' | 'phone' | 'calls' | 'background' | 'permissions' | 'privacy' | 'appearance' | 'about' | 'voice' | 'personality';
 
 const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'model', label: 'Model', icon: 'cube' },
@@ -24,6 +26,7 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
   { id: 'images', label: 'Images', icon: 'sparkle' },
   { id: 'channels', label: 'Channels', icon: 'broadcast' },
   { id: 'phone', label: 'Phone', icon: 'phone' },
+  { id: 'calls', label: 'Calls', icon: 'phone' },
   { id: 'background', label: 'Background jobs', icon: 'clock' },
   { id: 'permissions', label: 'Permissions', icon: 'lock' },
   { id: 'privacy', label: 'Privacy', icon: 'shield' },
@@ -331,11 +334,12 @@ export function SettingsDialog({ tab, onTab, onClose, preferences, models, teamm
             </div>
           </div>}
           {tab === 'phone' && <PhonePairingSettings />}
+          {tab === 'calls' && <CallsSettings />}
           {tab === 'background' && <div className="settings-content">
             <div className="settings-heading"><span className="settings-heading-icon"><Icon name="clock" size={20} /></span><h1 id="settings-title">Background jobs</h1><p>The routine work, handled by your teammates.</p></div>
             <div className="settings-job-overview" aria-label="Scheduled task status"><div><strong>{jobs.length}</strong><span>Scheduled</span></div><div><strong>{activeJobs}</strong><span>Enabled</span></div><div><strong>{runningJobs}</strong><span>Running</span></div></div>
             <section className="settings-panel"><div className="settings-section-lead"><span className="settings-section-symbol"><Icon name="pulse" size={18} /></span><div><h2>Keep Ankita available</h2><p>Tasks keep running when the window is in the tray.</p></div></div>
-              <label className="settings-switch-row"><span><strong>Start Ankita when I sign in</strong><small>{!hostLoaded ? 'Loading startup settings…' : hostSettings.supported ? 'Ready for scheduled work after you sign in.' : 'Startup control is unavailable on this system.'}</small></span><input type="checkbox" role="switch" checked={hostSettings.startAtLogin} disabled={!hostLoaded || !hostSettings.supported || hostBusy} onChange={event => void changeHost(event.target.checked)} /></label>
+              <label className="settings-switch-row"><span><strong>Start Ankita when I sign in</strong><small>{!hostLoaded ? <SkeletonBlock width="120px" height="10px" /> : hostSettings.supported ? 'Ready for scheduled work after you sign in.' : 'Startup control is unavailable on this system.'}</small></span><input type="checkbox" role="switch" checked={hostSettings.startAtLogin} disabled={!hostLoaded || !hostSettings.supported || hostBusy} onChange={event => void changeHost(event.target.checked)} /></label>
               <div className="settings-tray-note"><Icon name="info" size={14} /><span>Quit stops scheduling and active runs until you reopen Ankita.</span></div>
             </section>
             <section className="settings-background-tasks"><div className="section-heading"><h2>Your scheduled work</h2><button className="section-secondary" disabled={!teammates.length} onClick={() => onOpenJobs()}>Open tasks <Icon name="arrowRight" size={13} /></button></div>

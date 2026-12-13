@@ -30,3 +30,32 @@ test('Linux jobs get a user-scope cgroup only where systemd-run works', () => {
   stopScope('u', (command, args) => seen.push([command, args]));
   assert.deepEqual(seen, [['systemctl', ['--user', 'stop', 'u']]]);
 });
+
+test('job output spills the complete stream to an owner-only file', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'job-spill-'));
+  try {
+    const file = path.join(directory, 'nested', 'job.log');
+    const out = new JobOutput(100, { spillPath: file });
+    const chunks = ['HEAD\n', 'x'.repeat(500), '\nTAIL\n'];
+    for (const chunk of chunks) out.append(chunk);
+    out.closeSpill();
+    assert.equal(fs.readFileSync(file, 'utf8'), chunks.join(''), 'every byte is on disk, not just the retained window');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the spill is owner-only');
+    assert.equal(jobSnapshot({ out, command: 'fixture', cwd: '.', startedAt: 0, done: true, code: 0, readOffset: 0 }).output_file, file);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('a spill is capped so a runaway command cannot fill the disk', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'job-spill-cap-'));
+  try {
+    const file = path.join(directory, 'job.log');
+    const out = new JobOutput(50, { spillPath: file, spillLimit: 120 });
+    out.append('a'.repeat(100)); out.append('b'.repeat(100)); out.closeSpill();
+    const saved = fs.readFileSync(file, 'utf8');
+    assert.match(saved, /output spill truncated at 120 bytes/);
+    assert.ok(saved.length < 260);
+    assert.equal(out.spillTruncated, true);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});

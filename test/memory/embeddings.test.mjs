@@ -48,8 +48,8 @@ test('semantic ties rank the less-aged fact first by effective confidence', asyn
   const oldAt = new Date(Date.now() - 120 * 86400000).toISOString();
   const freshAt = new Date(Date.now() - 60 * 86400000).toISOString();
   store.mutate(() => {
-    store.facts.find(fact => fact.id === older.id).lastRecalledAt = oldAt;
-    store.facts.find(fact => fact.id === newer.id).lastRecalledAt = freshAt;
+    store.facts.find(fact => fact.id === older.id).lastConfirmedAt = oldAt;
+    store.facts.find(fact => fact.id === newer.id).lastConfirmedAt = freshAt;
   });
   ctx.config = { ...ctx.config, memoryStaleDays: 30, memoryForgetDays: 365 };
   const found = JSON.parse(await recall({ query: 'ceramics', project: 'personal', includeStale: true }, ctx));

@@ -80,3 +80,46 @@ layout). The Kotlin `stream` addition compiles only in CI here (no local SDK).
   states: no horizontal or vertical overflow, every button inside the viewport;
   screenshots inspected for spacing and contrast (End/Cancel pill darkened so
   white text stays readable).
+
+## Reason-card calls and proactive rules (2026-12-13)
+
+- Ankita can start calls for rules the user allows: scheduled jobs
+  (failed/finished/approval), background tasks, approvals, watched pages
+  (existing URL diff) and user-scheduled accountability times.
+- Restraint reuses the scheduler's own policy shape: 3 normal + 3 urgent rings
+  a day, quiet hours hold normal reasons, urgent at night needs `allowedAtNight`,
+  12 h dedupe fingerprints, per-rule cooldowns, snooze re-arms once, and cards
+  are capped without spending the ringing budget.
+- Presence routes the alert: at the laptop the phone never rings for silent or
+  normal reasons; a locked screen (or ten idle minutes) sends it to the phone.
+- Generic pushes yield to an owning rule (`covers()`), so an approval never
+  produces both a reason card and a phone-push duplicate.
+- The phone ring now shows the reason card with Approve / Snooze 15m / Text me,
+  resolving through authenticated `/calls/reasons` and `/calls/act`.
+- Urgent uses a dedicated alarm-stream channel, CallStyle, a gated full-screen
+  intent (`canUseFullScreenIntent`), one native repeat after 2 min and a one-time
+  DND-access prompt; Normal keeps the ringtone channel with no full-screen.
+- Screen reasons can target a named window (`gdigrab -i title=…`) with a
+  whole-screen fallback; connected reason calls leave one factual memory line.
+
+Evidence:
+
+- 50/50 desktop unit tests across heartbeat (frozen full-result matrix),
+  call policy (13-row table, caps, quiet, night, dedupe), presence, the
+  reason service (trigger, cooldown, caps, approvals, snooze, mute, proposals,
+  schedule, watches, summary), calls/push payloads and capture args.
+- Pairing e2e over the real HTTPS listener: `/calls/reasons` requires the device
+  token, `/calls/act` rejects unknown fields/actions, stale reasons 404, approve
+  resolves once.
+- Mobile: 16/16 call/push tests, typecheck clean; ring reason card rendered at
+  320/640, 360/800 and 390/844 with every action inside the viewport.
+- Island reason card rendered in Chromium at 640×316 for silent/normal/urgent,
+  no overflow, unchanged button contrast rule.
+- Android CI green; release `v2.5.0` publishes `Ankita-2.5.0-android.apk` whose
+  signer SHA-256 equals the permanent key (`b92f172b…1f33`) and whose published
+  hash verifies.
+
+Uncovered: real-device sound of the urgent alarm-stream channel, the DND grant
+flow and FSI heads-up fallback; these are OEM/OS behaviours verified only by
+compile and code paths here. Watched-inbox/calendar/file triggers remain
+follow-ups; watches v1 cover https pages with an optional regex.
