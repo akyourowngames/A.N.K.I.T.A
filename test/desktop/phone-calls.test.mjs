@@ -35,7 +35,7 @@ test('a call rings, pushes, answers, streams a frame and ends cleanly', async t 
   const ringing = call.start({ threadId: 'chief', message: 'Dinner is ready' });
   assert.equal(ringing.phase, 'ringing');
   assert.equal(ringing.message, 'Dinner is ready');
-  assert.deepEqual(pushes[0], { callId: 'call-1', threadId: 'chief', caller: 'Chief', message: 'Dinner is ready' });
+  assert.deepEqual(pushes[0], { callId: 'call-1', threadId: 'chief', caller: 'Chief', message: 'Dinner is ready', reason: null });
   await assert.rejects(call.frame(null), error => error.status === 409, 'no frames before the call is answered');
 
   const active = await call.accept(null);
@@ -82,6 +82,19 @@ test('a ringing call expires on its own and a foreign phone cannot read its fram
   second.call.start({ threadId: 'chief' });
   await second.call.accept({ id: 'phone-1' });
   assert.throws(() => second.call.receivePhoneFrame({ id: 'phone-2' }, B64), /another phone/, 'only the answering phone drives the call');
+});
+
+test('a reason call carries its card, its window target and a per-call ring window', async t => {
+  const { call } = fixture(t);
+  const ringing = call.start({ threadId: 'chief', reason: { id: 'reason-1', reason: 'Build failed on main', urgency: 'urgent' }, ringTtlMs: 400 });
+  assert.equal(ringing.reason.reason, 'Build failed on main');
+  assert.equal(ringing.reason.urgency, 'urgent');
+  await call.accept({ id: 'phone-1' });
+  await call.setSource(null, 'screen');
+  assert.equal(call.viewerState().target, '');
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(call.viewerState().phase, 'active', 'the per-call ring window outlives the fixture default');
+  await call.end('done');
 });
 
 test('device enumeration keeps cameras apart from microphones', () => {

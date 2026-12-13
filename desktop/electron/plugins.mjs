@@ -1,6 +1,7 @@
 import { COMPOSIO_FILE } from '../../src/core/config.mjs';
 import { ComposioStore } from '../../src/integrations/composio-store.mjs';
 import { authorize, canonicalSlug, connectedServices, connectionMode, listToolkits, removeAccount, removeService } from '../../src/integrations/composio.mjs';
+import { TierPolicy, SERVICE_POLICY_TIERS, describeServicePolicy } from '../../src/integrations/mcp-tiers.mjs';
 
 const cleanText = (value, max = 200) => String(value || '').slice(0, max);
 
@@ -22,12 +23,18 @@ export function pluginLogoUrl(value) {
 
 /** The desktop's small, secret-free boundary around Composio management. */
 export class DesktopPlugins {
-  constructor({ getConfig, storeFile = COMPOSIO_FILE, fetchImpl = fetch, isLive = () => false } = {}) {
+  constructor({ getConfig, storeFile = COMPOSIO_FILE, fetchImpl = fetch, isLive = () => false, tiers = null, getPolicy = null } = {}) {
     this.getConfig = getConfig;
     this.storeFile = storeFile;
     this.fetchImpl = fetchImpl;
     this.isLive = isLive;
+    // Prefer the live manager's policy so this page and the approval gate
+    // cannot diverge; the in-memory fallback keeps tests off the real file.
+    this.tiers = tiers || new TierPolicy();
+    this.getPolicy = getPolicy;
   }
+
+  policy() { return this.getPolicy?.() || this.tiers; }
 
   context() { return { ...this.getConfig(), composioStore: new ComposioStore(this.storeFile).load() }; }
 
@@ -48,6 +55,7 @@ export class DesktopPlugins {
       try { slug = canonicalSlug(name); } catch { continue; }
       services[slug] = {
         connected: Boolean(value?.connected), pending: Boolean(value?.pending), status: cleanText(value?.status, 40),
+        policy: describeServicePolicy(this.policy(), 'composio', slug),
         accounts: (Array.isArray(value?.accounts) ? value.accounts : []).slice(0, 30).map(account => ({
           id: cleanText(account?.id, 128), alias: cleanText(account?.alias, 64), status: cleanText(account?.status, 40),
         })).filter(account => account.id),
@@ -86,5 +94,20 @@ export class DesktopPlugins {
 
   disconnectService({ slug } = {}) {
     return removeService(this.requireConfigured(), slug, this.fetchImpl);
+  }
+
+  /**
+   * Per-app allow/ask/always/deny (issue #43). `default` clears the user's
+   * rule so the shipped defaults apply again. This is a local trust setting,
+   * stored on disk by the policy, so it needs no Composio connection.
+   */
+  setServicePolicy({ slug, policy } = {}) {
+    const app = canonicalSlug(slug);
+    const name = policy === null || policy === undefined || policy === 'default' ? null : String(policy).toLowerCase();
+    const tierPolicy = this.policy();
+    if (name === null) tierPolicy.clearAppTier('composio', app);
+    else if (Object.hasOwn(SERVICE_POLICY_TIERS, name)) tierPolicy.setTier('composio', `app:${app}`, SERVICE_POLICY_TIERS[name]);
+    else throw new Error('Choose allow, ask, always, deny, or the default for this app');
+    return { slug: app, policy: describeServicePolicy(tierPolicy, 'composio', app) };
   }
 }

@@ -208,6 +208,22 @@ button, summary { -webkit-app-region: no-drag; }
 .island-switch::after { content: ""; position: absolute; width: 14px; height: 14px; top: 2px; left: 2px; border-radius: 50%; background: var(--ink); transition: transform var(--motion-fast); }
 .island-switch.on { background: var(--green); }
 .island-switch.on::after { transform: translateX(14px); }
+/* Proactive reason card: why Ankita is interrupting, and what can be done now. */
+.island-call-reason { flex: 1; display: flex; min-height: 0; }
+.island-reason-card { flex: 1; display: flex; flex-direction: column; gap: 9px; min-height: 0; padding: 14px; }
+.island-reason-head { display: flex; align-items: center; gap: 8px; flex: none; }
+.island-reason-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+.island-reason-dot[data-urgency="normal"] { background: var(--amber); }
+.island-reason-dot[data-urgency="urgent"] { background: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 22%, transparent); }
+.island-reason-who { font-size: 12px; font-weight: 600; }
+.island-reason-pill { margin-left: auto; font-size: 10px; letter-spacing: .4px; text-transform: uppercase; color: var(--dim); border: 1px solid var(--hairline); border-radius: var(--radius-pill); padding: 3px 9px; flex: none; }
+.island-reason-pill[data-urgency="urgent"] { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+.island-reason-line { font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.island-reason-detail { font-size: 12px; color: var(--dim); line-height: 1.5; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.island-reason-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.island-reason-chip { font-size: 10px; color: var(--dim); background: var(--hover); border: 1px solid var(--hairline); border-radius: var(--radius-pill); padding: 3px 8px; }
+.island-reason-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
+.island-reason-actions .island-btn { padding: 7px 11px; font-size: 11px; }
 /* Live phone call card: what the computer sends and, when shared, what the phone sends. */
 .island-call { flex: 1; display: flex; min-height: 0; }
 .island-call-card { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 13px 14px; }

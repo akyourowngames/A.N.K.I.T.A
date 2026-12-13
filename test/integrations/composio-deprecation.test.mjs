@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as composioTool from '../../tools/connectors/composio.mjs';
 import { deprecationNotice, nextMinor, DEPRECATION_REMOVAL_VERSION, CURRENT_VERSION } from '../../src/integrations/composio-deprecation.mjs';
+import { TierPolicy, TIER_ASK, TIER_DENY } from '../../src/integrations/mcp-tiers.mjs';
 
 test('the removal version is derived from package.json, never hardcoded', () => {
   assert.equal(nextMinor('2.4.4'), '2.5.0');
@@ -39,9 +40,21 @@ test('management stays auto-approvable but tier changes never are', () => {
     assert.equal(composioTool.needsApproval({ action }), false, `${action} is management`);
     assert.equal(composioTool.neverAutoApprove({ action }), false, `${action} may be auto-approved`);
   }
-  for (const action of ['allow', 'always', 'deny']) {
+  for (const action of ['allow', 'ask', 'always', 'deny', 'default']) {
     assert.equal(composioTool.needsApproval({ action }), true, `${action} must ask`);
     assert.equal(composioTool.neverAutoApprove({ action }), true, `${action} must never be auto-approved`);
   }
   assert.equal(composioTool.needsApproval({}), false, 'a missing action defaults to status');
+});
+
+test('the composio tool sets ask, whole-app deny, and default per-service rules', async () => {
+  const policy = new TierPolicy();
+  const ctx = { config: {}, mcp: { tiers: policy } };
+  assert.match(await composioTool.run({ action: 'ask', service: 'slack' }, ctx), /tier 1 \(ask once\)/);
+  assert.equal(policy.appTierFor('composio', 'slack'), TIER_ASK);
+  assert.match(await composioTool.run({ action: 'deny', service: 'gmail' }, ctx), /tier 3 \(denied\)/);
+  assert.equal(policy.appTierFor('composio', 'gmail'), TIER_DENY, 'deny with only a service blocks the whole app');
+  assert.match(await composioTool.run({ action: 'default', service: 'gmail' }, ctx), /back on the default rule/);
+  assert.equal(policy.appTierFor('composio', 'gmail'), null);
+  assert.match(await composioTool.run({ action: 'deny', tool: 'GMAIL_SEND_EMAIL' }, ctx), /Blocked GMAIL_SEND_EMAIL/);
 });

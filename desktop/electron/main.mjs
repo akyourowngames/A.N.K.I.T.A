@@ -19,9 +19,12 @@ import { shutdownFileToolWorkers } from '../../src/tooling/tool-worker.mjs';
 import { CompanionCapture } from './companion-capture.mjs';
 import { PhonePairing } from './phone-pairing.mjs';
 import { PhoneCalls } from './phone-calls.mjs';
+import { CallReasons } from './call-reasons.mjs';
+import { CallPresence } from './call-presence.mjs';
 import { VideoCapture } from './video-capture.mjs';
 import { CallAudio } from './call-audio.mjs';
 import { CALL_ACTIONS } from '../shared/calls.mjs';
+import { CALL_REASON_IPC } from '../shared/call-reason.mjs';
 import { PHONE_PAIRING_ACTIONS, PAIRING_CONFIG_FILE, PAIRING_DEVICES_FILE } from '../shared/phone-pairing.mjs';
 import { BACKGROUND_TASK_ACTIONS } from '../shared/background-task.mjs';
 import { runCaptureAction } from './capture-actions.mjs';
@@ -35,6 +38,7 @@ import { VOICE_ACTIONS } from '../shared/voice.mjs';
 import { runVoiceAction } from './voice-actions.mjs';
 import { ASSISTANT_ACTIONS } from '../shared/assistant.mjs';
 import { runAssistantAction } from './assistant-actions.mjs';
+import { assertOwnSender } from './ipc-guard.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const APP_NAME = 'Ankita';
@@ -65,6 +69,8 @@ let companionCapture = null;
 let captureStartup = null;
 let phonePairing = null;
 let phoneCalls = null;
+let callReasons = null;
+let callPresence = null;
 const CAPTURE_CONFIG_FILE = 'companion-capture.json'; // Private bridge port and paired-helper credentials in CONFIG_DIR.
 const COMPANION_DIRECTORY = 'chatgpt-companion'; // The only real unpacked ANKITA extension folder for Chrome/Edge.
 const PAIRING_NOTIFICATION = Object.freeze({ title: 'Pairing request', body: name => `${name} wants to connect to ${APP_NAME}. Approve it in Settings.` }); // Shown only while the window is out of sight.
@@ -430,7 +436,8 @@ function createWindow() {
     emit: event => {
       sendToWindows(event);
       if (tray && event.type === 'schedule-changed') tray.setToolTip(`${APP_NAME} — ${event.jobs.filter(job => job.running).length} running, ${event.jobs.filter(job => job.needsApproval).length} need approval`);
-      if ((event.type === 'routine-failed' || (event.type === 'approval-request' && event.routineId)) && (!window?.isVisible() || !window?.isFocused()) && Notification.isSupported()) {
+      if ((event.type === 'routine-failed' || (event.type === 'approval-request' && event.routineId)) && (!window?.isVisible() || !window?.isFocused()) && Notification.isSupported()
+        && !callReasons?.covers(event.type === 'routine-failed' ? 'job-alert' : 'approval')) {
         const notification = new Notification({ title: event.type === 'routine-failed' ? 'Scheduled job needs attention' : 'Scheduled job needs approval', body: event.detail || event.text || 'Open Ankita to review the job.' });
         notification.on('click', showWindow); notification.show();
       }
@@ -449,15 +456,29 @@ function createWindow() {
       push: { notifyCall: payload => phonePairing?.push?.notifyCall?.(payload) },
       createAudio: ({ call, sendSignal, onState }) => new CallAudio({ engine, getConfig: () => engine?.config || {},
         threadId: call.threadId, sendSignal, onState }),
-      emit: event => sendToWindows(event),
+      emit: event => { sendToWindows(event); callReasons?.onCallEvent?.(event); },
     });
   }
   if (engine) engine.phoneCalls = phoneCalls;
+  // The reason engine decides whether a phone alert belongs to a rule before
+  // any generic push or OS notification is sent. Attached before pairing starts.
+  if (!callPresence) {
+    callPresence = new CallPresence({ powerMonitor, focused: () => Boolean(window?.isVisible() && window?.isFocused()) });
+    callPresence.start();
+  }
+  if (!callReasons && engine) {
+    callReasons = new CallReasons({
+      engine, calls: () => phoneCalls, push: () => phonePairing?.push, presence: callPresence,
+      configDir: CONFIG_DIR, emit: event => sendToWindows(event),
+    });
+    engine.callReasons = callReasons;
+    callReasons.attach();
+  }
   if (!phonePairing) {
     phonePairing = new PhonePairing({
       configFile: path.join(CONFIG_DIR, PAIRING_CONFIG_FILE),
       devicesFile: path.join(CONFIG_DIR, PAIRING_DEVICES_FILE),
-      safeStorage, engine, calls: phoneCalls,
+      safeStorage, engine, calls: phoneCalls, reasons: callReasons,
       emit: event => {
         sendToWindows(event);
         if (event.type === 'phone-pairing-request' && (!window?.isVisible() || !window?.isFocused()) && Notification.isSupported()) {
@@ -488,6 +509,8 @@ function createWindow() {
       file: path.join(app.getPath('userData'), 'heartbeat.json'),
       version: app.getVersion(),
       platform: process.platform,
+      // Optional HTTPS proxy so Supabase sees the proxy's IP, never this client's.
+      proxyUrl: process.env.ANKITA_HEARTBEAT_URL || '',
     });
   }, 6000);
 }
@@ -510,17 +533,18 @@ function requiredCalls() {
 ipcMain.handle('engine:invoke', async (event, action, payload) => {
   // Both of our own windows may call: the main window and the island.
   // Anything else (a popup, a second frame) is rejected.
-  const fromMain = window && event.sender === window.webContents;
-  const fromIsland = island && event.sender === island.webContents;
-  if ((!fromMain && !fromIsland) || event.senderFrame !== event.sender.mainFrame) throw new Error('Desktop IPC is restricted to the application windows');
+  const { fromIsland } = assertOwnSender(event, { main: window, island });
   const current = requiredEngine();
   if (action === 'initialize') {
+    const started = performance.now();
     await current.init();
     current.browserPlugins.extensionService = () => captureService(current);
     void captureService(current).then(() => current.browserPlugins.syncExtension()).catch(() => {}); // Restore the paired connection without blocking startup.
     try { await current.schedule().start(); }
     catch (error) { current.emit({ type: 'scheduler-error', message: error.message }); }
     installTray();
+    // One boot timing line: ready is what the window actually waited for.
+    console.log(`[perf] initialize ready in ${Math.round(performance.now() - started)} ms`);
     return {
       teammates: current.listTeammates(),
       models: current.listModels(),
@@ -682,6 +706,7 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     case 'pluginsConnect': return current.plugins.connect(payload);
     case 'pluginsDisconnectAccount': return current.plugins.disconnectAccount(payload);
     case 'pluginsDisconnectService': return current.plugins.disconnectService(payload);
+    case 'pluginsSetServicePolicy': return current.plugins.setServicePolicy(payload);
     case 'pluginsRefresh': return current.refreshPlugins();
     case 'mcpOverview': return current.mcpDesktop.overview();
     case 'mcpSearch': return current.mcpDesktop.search(payload);
@@ -751,6 +776,14 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
     case CALL_ACTIONS.cameras: return requiredCalls().cameras();
     case CALL_ACTIONS.device: return requiredCalls().setDevice(null, payload?.device);
     case CALL_ACTIONS.preview: return requiredCalls().preview();
+    case CALL_REASON_IPC.reasons: return callReasons?.list() || [];
+    case CALL_REASON_IPC.state: return callReasons?.stateView() || null;
+    case CALL_REASON_IPC.act: return callReasons?.act(payload?.reasonId, payload?.action) || { status: 'not-found' };
+    case CALL_REASON_IPC.rules: return callReasons?.listRules() || [];
+    case CALL_REASON_IPC.proposals: return callReasons?.listProposals() || [];
+    case CALL_REASON_IPC.saveRule: return callReasons?.saveRule(payload?.rule, { by: payload?.by === 'model' ? 'model' : 'user' });
+    case CALL_REASON_IPC.removeRule: return callReasons?.removeRule(payload?.ruleId) || false;
+    case CALL_REASON_IPC.ring: return callReasons?.ring(payload?.reasonId) || { status: 'not-found' };
     case PHONE_PAIRING_ACTIONS.saveCertificate: {
       const certificate = requiredPhonePairing().certificate();
       if (!certificate) throw new Error('The pairing certificate is not ready yet.');
@@ -768,7 +801,8 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
   }
 });
 
-ipcMain.handle('window:action', (_event, action) => {
+ipcMain.handle('window:action', (event, action) => {
+  assertOwnSender(event, { main: window, island });
   if (!window) return false;
   if (action === 'minimize') window.minimize();
   else if (action === 'maximize') window.isMaximized() ? window.unmaximize() : window.maximize();
@@ -777,7 +811,8 @@ ipcMain.handle('window:action', (_event, action) => {
   return true;
 });
 
-ipcMain.handle('island:action', (_event, action, options) => {
+ipcMain.handle('island:action', (event, action, options) => {
+  assertOwnSender(event, { main: window, island });
   if (action === 'show-main') { showWindow(); return true; }
   // Keyboard focus for the chat field only: the island is focusable:false by
   // design (never steals focus), and becomes focusable while the prompt view
@@ -819,9 +854,13 @@ ipcMain.handle('island:action', (_event, action, options) => {
   return true;
 });
 
-ipcMain.handle('open-external', (_event, value) => openExternal(value));
+ipcMain.handle('open-external', (event, value) => {
+  assertOwnSender(event, { main: window, island });
+  return openExternal(value);
+});
 
-ipcMain.handle('app:action', (_event, action) => {
+ipcMain.handle('app:action', (event, action) => {
+  assertOwnSender(event, { main: window, island });
   if (action === 'open-config-folder') return shell.openPath(CONFIG_DIR);
   if (action === 'open-data-folder') return shell.openPath(app.getPath('userData'));
   // Recovery for a window/main version mismatch: relaunching picks up whatever
@@ -834,7 +873,8 @@ ipcMain.handle('app:action', (_event, action) => {
   return null;
 });
 
-ipcMain.handle('update:action', (_event, action) => {
+ipcMain.handle('update:action', (event, action) => {
+  assertOwnSender(event, { main: window, island });
   if (!updater) return false;
   if (action === 'check') {
     checkForUpdates();
@@ -855,6 +895,7 @@ if (!gotLock) {
     event.preventDefault(); if (drainingQuit) return; drainingQuit = true;
     hideIsland();
     stopCursorFeed();
+    callReasons?.close(); callPresence?.stop();
     void Promise.allSettled([Promise.resolve(engine?.close()), Promise.resolve(companionCapture?.close()), Promise.resolve(phoneCalls?.close()), Promise.resolve(phonePairing?.close())]).finally(() => {
       quitting = true;
       // Windows refuses app.quit while the resident island remains non-closable; normal use still keeps it protected.
@@ -873,8 +914,8 @@ if (!gotLock) {
   app.whenReady().then(() => {
     installMenu();
     createWindow();
-    powerMonitor.on('lock-screen', () => { if (engine?.scheduler) engine.scheduler.foregroundAvailable = false; });
-    powerMonitor.on('unlock-screen', () => { if (engine?.scheduler) engine.scheduler.foregroundAvailable = true; });
+    powerMonitor.on('lock-screen', () => { if (engine?.scheduler) engine.scheduler.foregroundAvailable = false; callPresence?.setLocked(true); });
+    powerMonitor.on('unlock-screen', () => { if (engine?.scheduler) engine.scheduler.foregroundAvailable = true; callPresence?.setLocked(false); });
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });

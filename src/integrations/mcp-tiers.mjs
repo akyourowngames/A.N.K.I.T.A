@@ -43,6 +43,22 @@ export const TIER_LABELS = {
  */
 export const DESTRUCTIVE_VERBS = /(send|delete|publish|pay|transfer|remove|destroy|revoke)/i;
 
+/**
+ * Read-only action words (issue #43): a fetch/list/get style action changes
+ * nothing, so it runs without a prompt. Matched per token, never as a
+ * substring, so `budget` does not count as `get`. A mutating word anywhere in
+ * the same slug wins over a read word (`get_or_create` is not a read).
+ */
+const READ_TOKENS = new Set(['fetch', 'list', 'get', 'search', 'read', 'view', 'describe', 'retrieve', 'download', 'check', 'find', 'lookup', 'show', 'preview', 'count', 'status', 'info', 'details']);
+const MUTATING_TOKENS = new Set(['create', 'update', 'edit', 'modify', 'post', 'upload', 'move', 'rename', 'archive', 'share', 'invite', 'add', 'set', 'write', 'patch', 'put', 'insert', 'append', 'replace', 'merge', 'assign', 'schedule', 'cancel', 'submit', 'approve', 'reject', 'start', 'stop', 'close', 'open']);
+
+/** Per-service policy names used by the Plugins UI and the composio tool. */
+export const SERVICE_POLICY_TIERS = { allow: TIER_AUTO, ask: TIER_ASK, always: TIER_ALWAYS, deny: TIER_DENY };
+export const TIER_POLICY_NAMES = { [TIER_AUTO]: 'allow', [TIER_ASK]: 'ask', [TIER_ALWAYS]: 'always', [TIER_DENY]: 'deny' };
+
+const normalizeApp = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const actionTokens = (text) => String(text || '').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+
 /** Composio meta-tools: read-only discovery is always safe to run. */
 export const COMPOSIO_SEARCH_TOOLS = "COMPOSIO_SEARCH_TOOLS";
 export const COMPOSIO_GET_TOOL_SCHEMAS = "COMPOSIO_GET_TOOL_SCHEMAS";
@@ -53,8 +69,8 @@ const READ_ONLY_META_TOOLS = new Set([COMPOSIO_SEARCH_TOOLS, COMPOSIO_GET_TOOL_S
 /**
  * Mail is the highest-regret action in the default toolset: sending is
  * irreversible and the recipient sees it. New Composio connections therefore
- * start with Gmail at "always ask" instead of inheriting the generic default.
- * Reads stay harmless.
+ * start with Gmail writes at "always ask" instead of inheriting the generic
+ * default. Gmail reads resolve to auto-allow through the read-only heuristic.
  */
 const DEFAULT_APP_TIERS = { composio: { gmail: TIER_ALWAYS } };
 
@@ -97,19 +113,32 @@ export function enclosedActions(toolName, args = {}) {
   return [];
 }
 
-/** read-only -> 0, destructive verb -> 2, anything unknown -> 1. */
+/**
+ * read-only -> 0, destructive verb -> 2, anything unknown -> 1.
+ *
+ * A subject (the real action inside a meta-tool) is classified by its own
+ * words: `GMAIL_FETCH_EMAILS` is a read even though the meta-tool carrying it
+ * advertises no hint. Without a subject, an explicit readOnlyHint still wins,
+ * and a plain read-word name (`gmail_get_profile`) is treated as a read.
+ */
 export function heuristicTier({ tool, subject }) {
-  if (tool?.annotations?.readOnlyHint === true) return TIER_AUTO;
   const text = [tool?.name, subject?.slug, subject?.action].filter(Boolean).join(" ");
+  const tokens = actionTokens(text);
+  if (!subject && tool?.annotations?.readOnlyHint === true) return TIER_AUTO;
   if (DESTRUCTIVE_VERBS.test(text)) return TIER_ALWAYS;
+  if (tokens.some((token) => MUTATING_TOKENS.has(token))) return TIER_ASK;
+  if (tokens.some((token) => READ_TOKENS.has(token))) return TIER_AUTO;
   return TIER_ASK;
 }
 
 /**
- * Resolution order, per §4:
- *   blocklist -> explicit per-tool rule -> per-app rule -> app defaults -> heuristic.
- * Tier 3 is only reachable through an explicit blocklist entry, so a heuristic
- * can never silently deny.
+ * Resolution order:
+ *   blocklist -> explicit per-tool rule -> explicit per-app rule -> read-only
+ *   heuristic -> app defaults -> heuristic.
+ * Tier 3 is reached only through an explicit blocklist entry or an explicit
+ * per-app deny, so a heuristic can never silently deny. An explicit per-app
+ * `allow` does cover the whole app (including its reads and writes); the
+ * read-only heuristic only beats the shipped defaults, never a user rule.
  */
 export function resolveTier({ serverId, toolName, tool, args = {}, policy = null } = {}) {
   const blocklist = policy?.blocklistFor?.(serverId) || [];
@@ -117,11 +146,17 @@ export function resolveTier({ serverId, toolName, tool, args = {}, policy = null
     const value = policy?.tierFor?.(serverId, name);
     return isTier(value) ? value : null;
   };
-  const perApp = (app) => {
+  // Only an explicit user rule counts as an app rule here. The shipped
+  // defaults are consulted after the read-only heuristic, so a locked-down
+  // app (Gmail) still lets reads run free while its writes keep asking.
+  const explicitApp = (app) => {
     const value = policy?.appTierFor?.(serverId, app);
-    if (isTier(value)) return value;
-    const fallback = DEFAULT_APP_TIERS[serverId]?.[app];
-    return isTier(fallback) ? fallback : null;
+    return isTier(value) ? value : null;
+  };
+  const defaultApp = (app) => {
+    const entries = DEFAULT_APP_TIERS[serverId] || {};
+    const found = Object.entries(entries).find(([name]) => normalizeApp(name) === normalizeApp(app));
+    return found && isTier(found[1]) ? found[1] : null;
   };
 
   const actions = enclosedActions(toolName, args).map((action) => {
@@ -129,9 +164,13 @@ export function resolveTier({ serverId, toolName, tool, args = {}, policy = null
     if (blocklist.includes(action.slug)) return { ...action, tier: TIER_DENY, reason: "blocked" };
     const rule = explicit(action.slug);
     if (rule !== null) return { ...action, tier: rule, reason: "tool rule" };
-    const app = perApp(action.app);
+    const app = explicitApp(action.app);
     if (app !== null) return { ...action, tier: app, reason: `app rule (${action.app})` };
-    return { ...action, tier: heuristicTier({ tool, subject: action }), reason: "heuristic" };
+    const heuristic = heuristicTier({ tool, subject: action });
+    if (heuristic === TIER_AUTO) return { ...action, tier: TIER_AUTO, reason: "heuristic" };
+    const fallback = defaultApp(action.app);
+    if (fallback !== null) return { ...action, tier: fallback, reason: `app rule (${action.app})` };
+    return { ...action, tier: heuristic, reason: "heuristic" };
   });
 
   if (!actions.length) {
@@ -228,7 +267,26 @@ export class TierPolicy {
   }
 
   appTierFor(serverId, app) {
-    return this._server(serverId)?.tiers?.[`app:${String(app).toLowerCase()}`] ?? null;
+    const tiers = this._server(serverId)?.tiers || {};
+    // App keys arrive in different shapes: the Plugins UI says `google_drive`,
+    // an enclosed action slug says `googledrive`. Compare letters and digits
+    // only, so both spellings find the same rule.
+    const target = normalizeApp(app);
+    for (const [name, tier] of Object.entries(tiers)) {
+      if (name.startsWith('app:') && normalizeApp(name.slice(4)) === target) return tier;
+    }
+    return null;
+  }
+
+  /** Remove a per-app rule so the shipped defaults apply again. */
+  clearAppTier(serverId, app) {
+    const record = this._server(serverId);
+    if (!record) return;
+    const target = normalizeApp(app);
+    for (const name of Object.keys(record.tiers)) {
+      if (name.startsWith('app:') && normalizeApp(name.slice(4)) === target) delete record.tiers[name];
+    }
+    this.save();
   }
 
   blocklistFor(serverId) {
@@ -283,4 +341,25 @@ export class TierPolicy {
     const explicit = Object.entries(record?.tiers || {}).map(([name, tier]) => ({ name, tier, label: TIER_LABELS[tier] }));
     return { explicit, blocklist: [...(record?.blocklist || [])], stats: { ...(record?.stats || { allowed: 0, asked: 0, denied: 0 }) }, tools };
   }
+}
+
+/**
+ * What one connected app is allowed to do, in the terms the Plugins page and
+ * `/composio tiers` show: the user's own rule when they set one, the shipped
+ * default otherwise, and the tiers reads and writes actually resolve to.
+ */
+export function describeServicePolicy(policy, serverId, app) {
+  const explicit = policy?.appTierFor?.(serverId, app) ?? null;
+  const explicitTier = isTier(explicit) ? explicit : null;
+  const defaults = DEFAULT_APP_TIERS[serverId] || {};
+  const fallback = Object.entries(defaults).find(([name]) => normalizeApp(name) === normalizeApp(app));
+  const defaultTier = fallback && isTier(fallback[1]) ? fallback[1] : null;
+  return {
+    tier: explicitTier,
+    policy: explicitTier === null ? null : TIER_POLICY_NAMES[explicitTier],
+    label: explicitTier === null ? 'Uses the default' : TIER_LABELS[explicitTier],
+    source: explicitTier === null ? 'default' : 'your rule',
+    readTier: explicitTier ?? TIER_AUTO,
+    writeTier: explicitTier ?? defaultTier ?? TIER_ASK,
+  };
 }

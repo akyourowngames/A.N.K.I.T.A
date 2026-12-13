@@ -70,8 +70,9 @@ export type WorkspaceJob = { id: string; state: string; command: string; cwd: st
 export type WorkspaceSnapshot = { root: string; cwd: string; files: ChangedFile[]; artifacts: { path: string; name: string }[]; jobs: WorkspaceJob[] };
 export type WorkspaceDiff = { path: string; diff: string; untracked?: boolean; truncated?: boolean; message?: string };
 export type PluginAccount = { id: string; alias: string; status: string };
-export type PluginService = { connected: boolean; pending: boolean; status: string; accounts: PluginAccount[] };
-export type PluginsOverview = { mode: 'direct' | 'broker' | 'unavailable'; live: boolean; services: Record<string, PluginService> };
+export type PluginServicePolicy = { tier: number | null; policy: 'allow' | 'ask' | 'always' | 'deny' | null; label: string; source: 'your rule' | 'default'; readTier: number; writeTier: number };
+export type PluginService = { connected: boolean; pending: boolean; status: string; accounts: PluginAccount[]; policy: PluginServicePolicy };
+export type PluginsOverview = { mode: 'direct' | 'broker' | 'unavailable'; live: boolean; services: Record<string, PluginService>; cachedAt?: string };
 export type PluginsCatalogPage = { cards: PluginCard[]; nextCursor: string | null };
 export type McpEnvRequirement = { name: string; description: string; required: boolean; secret: boolean; hasDefault: boolean };
 export type McpCandidate = { registryName: string; title: string; description: string; version: string; command: string; args: string[]; env: McpEnvRequirement[]; usable: boolean; reason: string };
@@ -190,6 +191,8 @@ export type EngineEvent = (
   | { type: 'phone-pairing-changed'; snapshot: PhonePairingSnapshot }
   | { type: 'phone-pairing-request'; requestId: string; deviceName: string; platform: string }
   | { type: 'call-state'; call: CallStateView; phoneFrame?: string; endedReason?: string }
+  | { type: 'call-reason'; reason: CallReasonView | null; cleared?: string }
+  | { type: 'call-rule-proposal'; rule: CallRuleView | null; cleared?: string }
   | { type: 'browser-plugins-changed' | typeof COMPUTER_USE_CHANGED }
   | { type: typeof CHATGPT_CONNECTION_CHANGED; state: ChatGptConnectionState }
   | { type: 'browser-install-progress'; text: string }
@@ -214,10 +217,24 @@ export type EngineEvent = (
 
 export type CompanionCaptureItem = { id: string; ticketId: string; threadId: string; surface: 'main' | 'island'; attachment: {name: string; image: boolean; data: string} };
 
+export type CallReasonChip = { kind: string; text: string };
+export type CallReasonView = {
+  id: string; reason: string; detail: string; urgency: 'silent' | 'normal' | 'urgent'; source: string;
+  projectId?: string | null; threadId?: string | null; chips: CallReasonChip[]; actions: string[];
+  delivery: string; at: string; expiresAt: string; resolution: string | null; rearmAt: string | null;
+};
+export type CallRuleView = {
+  id: string; name: string; enabled: boolean; trigger: Record<string, unknown>;
+  urgency: 'silent' | 'normal' | 'urgent'; userConfirmedUrgent: boolean; allowedAtNight: boolean;
+  cooldownMinutes: number; reasonTemplate: string;
+  history: { rings: number; cards: number; answered: number; dismissed: number; lastAt: string | null };
+  mutedAt: string | null; proposedAt: string | null; proposedBy: 'user' | 'model';
+};
 export type CallStateView = {
   id: string | null; phase: 'idle' | 'ringing' | 'active'; threadId: string | null; threadName: string;
   message: string; source: 'camera' | 'screen'; startedAt: number; phoneFrameAt: number; videoReady: boolean;
   camera?: string; audio?: string; audioStats?: Record<string, unknown> | null;
+  reason?: CallReasonView | null; target?: string;
 };
 
 export type DesktopApi = {

@@ -322,7 +322,7 @@ export class DesktopEngine {
     this.channelsFile = channelsFile;
     this.telegramBotFactory = telegramBotFactory;
     this.composioFile = composioFile;
-    this.plugins = new DesktopPlugins({ getConfig: () => this.config || {}, storeFile: composioFile, isLive: () => Boolean(this.mcp?.has?.('composio')) });
+    this.plugins = new DesktopPlugins({ getConfig: () => this.config || {}, storeFile: composioFile, isLive: () => Boolean(this.mcp?.has?.('composio')), getPolicy: () => this.mcp?.tiers });
     this.sessionsDir = sessionsDir;
     this.projectsFile = projectsFile;
     this.envPath = envPath;
@@ -778,7 +778,8 @@ export class DesktopEngine {
       .map(({ id, name, vendor, context, tools }) => ({ id, name, vendor, context, tools }));
     return [...(this.models || []).map(({ id, name, vendor, context, tools }) => ({ id, name, vendor, context, tools })), ...slots];
   }
-  getStartupProfile() { loadSkills(); return startupProfile.format(); }
+  getStartupProfile() { loadSkills(); return `${startupProfile.format()}
+${startupProfile.firstUseReport()}`; }
   listSkills() {
     const disabled = new Set(this.desktopSettings.data.disabledSkills || []);
     return loadSkills().map(({ name, description, suggestedTools, body }) => ({ name, description, suggestedTools, body, enabled: !disabled.has(name) }));

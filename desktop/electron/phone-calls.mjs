@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { CALL_RING_TTL_MS, CALL_ACTIVE_MAX_MS, CALL_MESSAGE_CHARS, CALL_FRAME_BYTES, CALL_FRAME_MIN_INTERVAL_MS } from '../shared/phone-pairing.mjs';
 import { CALL_EVENT, CALL_SOURCES } from '../shared/calls.mjs';
 import { CALL_SIGNAL_ENTRIES } from '../shared/phone-pairing.mjs';
+import { safeTarget } from './capture-args.mjs';
 
 const JPEG_PREFIX = 'data:image/jpeg;base64,';
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -30,10 +31,11 @@ export class PhoneCalls {
   }
   viewerState() {
     const call = this.call;
-    if (!call) return { id: null, phase: 'idle', threadId: null, threadName: '', message: '', source: 'camera', startedAt: 0, phoneFrameAt: 0, videoReady: false, audio: 'off' };
+    if (!call) return { id: null, phase: 'idle', threadId: null, threadName: '', message: '', source: 'camera', startedAt: 0, phoneFrameAt: 0, videoReady: false, audio: 'off', reason: null, target: '' };
     return { id: call.id, phase: call.phase, threadId: call.threadId, threadName: call.threadName, message: call.message,
       source: call.source, camera: call.device || '', startedAt: call.startedAt, phoneFrameAt: call.phoneFrameAt || 0, videoReady: call.videoReady === true,
-      audio: this.audioState, audioStats: this.audio?.stats?.() || null };
+      audio: this.audioState, audioStats: this.audio?.stats?.() || null, reason: call.reason || null,
+      target: call.source === 'screen' ? call.device || '' : '' };
   }
   #clearTimers() { clearTimeout(this.ringTimer); this.ringTimer = null; clearTimeout(this.capTimer); this.capTimer = null; }
   async #stopCapture() {
@@ -41,18 +43,22 @@ export class PhoneCalls {
     try { await this.captureStopping; } finally { this.captureStopping = null; }
   }
   /** Ring the paired phone. Returns the viewer state; a clear error when unusable. */
-  start({ threadId, message = '', source = 'camera', device = '' } = {}) {
+  start({ threadId, message = '', source = 'camera', device = '', reason = null, ringTtlMs = null } = {}) {
     if (this.call) throw Object.assign(new Error('A call is already in progress.'), { status: 409 });
     if (this.hasPhone && !this.hasPhone()) throw new Error('Pair a phone with this computer before calling.');
     if (!threadId || !this.engine?.listTeammates?.().some(item => item.id === threadId)) throw new Error('Choose an existing conversation before calling.');
     if (!SOURCES.has(source)) throw new Error('Choose the camera or the screen for a call.');
     const at = this.now();
+    const ttl = Number.isFinite(Number(ringTtlMs)) && Number(ringTtlMs) > 0 ? Number(ringTtlMs) : this.ringTtlMs;
     this.call = { id: this.ids(), threadId, threadName: this.#threadName(threadId), message: String(message || '').slice(0, CALL_MESSAGE_CHARS),
-      phase: 'ringing', source, device: String(device || ''), startedAt: at, acceptedAt: 0, phoneFrameAt: 0, phoneFrame: null, videoReady: false, deviceId: null };
-    this.ringTimer = setTimeout(() => { if (this.call?.phase === 'ringing') void this.end('no-answer'); }, this.ringTtlMs);
+      phase: 'ringing', source, device: safeTarget(device), startedAt: at, acceptedAt: 0, phoneFrameAt: 0, phoneFrame: null, videoReady: false, deviceId: null,
+      reason: reason && typeof reason === 'object' ? reason : null, ringTtlMs: ttl };
+    this.ringTimer = setTimeout(() => { if (this.call?.phase === 'ringing') void this.end('no-answer'); }, ttl);
     this.ringTimer.unref?.();
     const state = this.#publish();
-    void this.push?.notifyCall?.({ callId: state.id, threadId, caller: state.threadName, message: state.message });
+    const hint = this.call.reason;
+    void this.push?.notifyCall?.({ callId: state.id, threadId, caller: state.threadName, message: state.message,
+      reason: hint ? { id: hint.id, reason: hint.reason, urgency: hint.urgency } : null });
     return state;
   }
   async accept(device) {
@@ -91,8 +97,8 @@ export class PhoneCalls {
 
   async setDevice(device, camera) {
     const call = this.#requireActive(device);
-    const name = String(camera || '').trim();
-    if (!name || name.length > 120) throw new Error('Choose a camera on this computer.');
+    const name = safeTarget(camera);
+    if (!name) throw new Error('Choose a camera on this computer.');
     call.device = name; call.videoReady = false;
     this.#publish();
     await this.capture?.stop?.().catch(() => {});
