@@ -30,10 +30,11 @@ export class PhoneCalls {
   }
   viewerState() {
     const call = this.call;
-    if (!call) return { id: null, phase: 'idle', threadId: null, threadName: '', message: '', source: 'camera', startedAt: 0, phoneFrameAt: 0, videoReady: false, audio: 'off' };
+    if (!call) return { id: null, phase: 'idle', threadId: null, threadName: '', message: '', source: 'camera', startedAt: 0, phoneFrameAt: 0, videoReady: false, audio: 'off', reason: null, target: '' };
     return { id: call.id, phase: call.phase, threadId: call.threadId, threadName: call.threadName, message: call.message,
       source: call.source, camera: call.device || '', startedAt: call.startedAt, phoneFrameAt: call.phoneFrameAt || 0, videoReady: call.videoReady === true,
-      audio: this.audioState, audioStats: this.audio?.stats?.() || null };
+      audio: this.audioState, audioStats: this.audio?.stats?.() || null, reason: call.reason || null,
+      target: call.source === 'screen' ? call.device || '' : '' };
   }
   #clearTimers() { clearTimeout(this.ringTimer); this.ringTimer = null; clearTimeout(this.capTimer); this.capTimer = null; }
   async #stopCapture() {
@@ -41,18 +42,22 @@ export class PhoneCalls {
     try { await this.captureStopping; } finally { this.captureStopping = null; }
   }
   /** Ring the paired phone. Returns the viewer state; a clear error when unusable. */
-  start({ threadId, message = '', source = 'camera', device = '' } = {}) {
+  start({ threadId, message = '', source = 'camera', device = '', reason = null, ringTtlMs = null } = {}) {
     if (this.call) throw Object.assign(new Error('A call is already in progress.'), { status: 409 });
     if (this.hasPhone && !this.hasPhone()) throw new Error('Pair a phone with this computer before calling.');
     if (!threadId || !this.engine?.listTeammates?.().some(item => item.id === threadId)) throw new Error('Choose an existing conversation before calling.');
     if (!SOURCES.has(source)) throw new Error('Choose the camera or the screen for a call.');
     const at = this.now();
+    const ttl = Number.isFinite(Number(ringTtlMs)) && Number(ringTtlMs) > 0 ? Number(ringTtlMs) : this.ringTtlMs;
     this.call = { id: this.ids(), threadId, threadName: this.#threadName(threadId), message: String(message || '').slice(0, CALL_MESSAGE_CHARS),
-      phase: 'ringing', source, device: String(device || ''), startedAt: at, acceptedAt: 0, phoneFrameAt: 0, phoneFrame: null, videoReady: false, deviceId: null };
-    this.ringTimer = setTimeout(() => { if (this.call?.phase === 'ringing') void this.end('no-answer'); }, this.ringTtlMs);
+      phase: 'ringing', source, device: String(device || ''), startedAt: at, acceptedAt: 0, phoneFrameAt: 0, phoneFrame: null, videoReady: false, deviceId: null,
+      reason: reason && typeof reason === 'object' ? reason : null, ringTtlMs: ttl };
+    this.ringTimer = setTimeout(() => { if (this.call?.phase === 'ringing') void this.end('no-answer'); }, ttl);
     this.ringTimer.unref?.();
     const state = this.#publish();
-    void this.push?.notifyCall?.({ callId: state.id, threadId, caller: state.threadName, message: state.message });
+    const hint = this.call.reason;
+    void this.push?.notifyCall?.({ callId: state.id, threadId, caller: state.threadName, message: state.message,
+      reason: hint ? { id: hint.id, reason: hint.reason, urgency: hint.urgency } : null });
     return state;
   }
   async accept(device) {

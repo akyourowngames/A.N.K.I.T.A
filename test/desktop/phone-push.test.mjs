@@ -8,7 +8,7 @@ import { PhonePush } from '../../desktop/electron/phone-push.mjs';
 const TOKEN = 'ExponentPushToken[fixture-token]';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture() {
+function fixture(options = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-push-'));
   const file = path.join(directory, 'push.json');
   const listeners = new Set();
@@ -25,6 +25,7 @@ function fixture() {
     file, engine: { onEvent: listener => { listeners.add(listener); return () => listeners.delete(listener); } },
     teammates: () => teammates, deviceFor: id => devices[id], watching: () => watching,
     computer: 'studio', fetcher, now: () => now,
+    owned: options.owned || (() => false), cardGroupMs: options.cardGroupMs ?? 45_000,
   });
   push.attach();
   return {
@@ -135,5 +136,44 @@ test('a call rings with a high-priority call payload even while a session is wat
   assert.equal(sent.priority, 'high');
   assert.match(sent.title, /calling/i);
   assert.equal(sent.to, TOKEN);
+  assert.equal(sent.channelId, 'ankita-calls');
+  f.push.notifyCall({ callId: 'call-10', threadId: 'chief', reason: { id: 'reason-1', reason: 'Build failed on main', urgency: 'urgent' } });
+  const reasoned = f.calls.at(-1).body;
+  assert.equal(reasoned.channelId, 'ankita-calls-urgent');
+  assert.equal(reasoned.data.reasonId, 'reason-1');
+  assert.equal(reasoned.data.urgency, 'urgent');
+  assert.equal(reasoned.data.reason, 'Build failed on main');
   f.close();
+});
+
+test('a rule that owns approvals suppresses the generic approval push', async t => {
+  let owned = false;
+  const f = fixture({ owned: kind => owned && kind === 'approval' });
+  t.after(f.close);
+  f.push.register('d1', { token: TOKEN, scope: 'all' });
+  f.emit({ type: 'approval-request', threadId: 'chief', requestId: 'req-1', toolName: 'write_file', detail: 'x' });
+  await settle();
+  assert.equal(f.calls.length, 1);
+  owned = true;
+  f.emit({ type: 'approval-request', threadId: 'chief', requestId: 'req-2', toolName: 'write_file', detail: 'x' });
+  f.emit({ type: 'turn-end', threadId: 'chief', turnId: 'turn-1' });
+  await settle();
+  assert.equal(f.calls.length, 1, 'an owning rule takes over approval alerts, not turn-end alerts');
+});
+
+test('quiet cards are grouped into one silent notification on their own channel', async t => {
+  const f = fixture({ cardGroupMs: 5 });
+  t.after(f.close);
+  f.push.register('d1', { token: TOKEN, scope: 'all' });
+  f.push.notifyCards([{ id: 'r1', reason: 'Build failed on main', urgency: 'silent' }]);
+  f.push.notifyCards([{ id: 'r2', reason: 'Toni replied', urgency: 'silent' }]);
+  assert.equal(f.calls.length, 0, 'cards wait for the group window');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(f.calls.length, 1);
+  const sent = f.calls[0].body;
+  assert.equal(sent.channelId, 'ankita-cards');
+  assert.equal(sent.sound, null);
+  assert.equal(sent.data.kind, 'card');
+  assert.deepEqual(sent.data.cards.map(card => card.id), ['r1', 'r2']);
+  assert.match(sent.body, /Build failed on main \+1 more/);
 });

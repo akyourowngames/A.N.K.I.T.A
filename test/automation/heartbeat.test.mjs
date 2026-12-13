@@ -117,3 +117,28 @@ test('a heartbeat budget is a runaway gate sized for a full day at the fastest u
   assert.equal(custom.budget.maxTokensPerDay, 5000, 'A budget the user actually set is kept');
   assert.equal(normalizeRoutine({ prompt: 'Read' }).budget.maxTokensPerDay, 50000, 'Regular jobs keep the generic ceiling');
 });
+
+test('frozen: the full policy result for deliver, held and digest stays byte-identical', () => {
+  const parsed = parseHeartbeat(fenced(JSON.stringify({ v: 1, status: 'notable', title: 'Deadline', summary: 'The report is due in two hours.', dedupe_key: 'report-due', evidence: ['calendar'] })));
+  const urgent = parseHeartbeat(fenced(card({ status: 'urgent', title: 'Payment failed', summary: 'The card was declined for rent.', dedupe_key: 'rent-declined' })));
+  assert.deepEqual(heartbeatPolicy({ heartbeatState: state({ sent: 0 }) }, parsed, { now: NOW, timeZone: 'UTC' }), {
+    action: 'deliver', text: 'Deadline\nThe report is due in two hours.', reason: 'deliver',
+    state: {
+      v: 1, day: '2026-10-26', sent: 1,
+      last: { at: '2026-10-26T12:00:00.000Z', key: 'report-due', title: 'Deadline', summary: 'The report is due in two hours.', status: 'notable', confidence: null, state: null },
+      recent: [{ key: 'report-due', at: '2026-10-26T12:00:00.000Z' }], held: [],
+    },
+  });
+  assert.deepEqual(heartbeatPolicy({ heartbeatState: state({ sent: 2 }) }, urgent, { now: new Date('2026-10-26T23:00:00Z'), timeZone: 'UTC', quietHours: '22:00-07:00' }), {
+    action: 'held', reason: 'quiet-hours',
+    state: {
+      v: 1, day: '2026-10-26', sent: 2, last: null, recent: [],
+      held: [{ at: '2026-10-26T23:00:00.000Z', key: 'rent-declined', title: 'Payment failed', summary: 'The card was declined for rent.', status: 'urgent' }],
+    },
+  });
+  const morning = heartbeatPolicy({ heartbeatState: { ...state(), sent: 1, held: [{ at: '2026-10-26T23:00:00.000Z', key: 'rent-declined', title: 'Payment failed', summary: 'The card was declined for rent.', status: 'urgent' }] } }, parseHeartbeat('HEARTBEAT_OK'), { now: new Date('2026-10-27T07:30:00Z'), timeZone: 'UTC', quietHours: '22:00-07:00' });
+  assert.deepEqual(morning, {
+    action: 'digest', text: 'While you were away:\n- [urgent] Payment failed: The card was declined for rent.', reason: 'held-digest',
+    state: { v: 1, day: '2026-10-27', sent: 1, last: null, recent: [{ key: 'rent-declined', at: '2026-10-27T07:30:00.000Z' }], held: [] },
+  });
+});

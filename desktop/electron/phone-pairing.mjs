@@ -164,7 +164,7 @@ async function writePrivate(file, value) {
  * tool approvals and thread history.
  */
 export class PhonePairing {
-  constructor({ configFile, devicesFile, safeStorage, engine, emit = () => {}, addresses, hostname = osHostname(), now = Date.now, platform = process.platform, calls = null }) {
+  constructor({ configFile, devicesFile, safeStorage, engine, emit = () => {}, addresses, hostname = osHostname(), now = Date.now, platform = process.platform, calls = null, reasons = null }) {
     if (!engine) throw new Error('Phone pairing needs the desktop engine');
     this.configFile = configFile;
     this.devicesFile = devicesFile;
@@ -172,6 +172,7 @@ export class PhonePairing {
     this.engine = engine;
     this.emit = emit;
     this.calls = calls;
+    this.reasons = reasons;
     this.addressProvider = addresses ? () => addresses : () => lanAddresses();
     this.hostname = hostname;
     this.now = now;
@@ -272,7 +273,11 @@ export class PhonePairing {
         }
       } catch { ca = null; }
     }
-    ca ||= certificateAuthority();
+    let refreshedCa = false;
+    if (!ca) { ca = certificateAuthority(); refreshedCa = true; }
+    // First run generates two 2048-bit keys; yield between them so the window
+    // paints before the second blocking generation.
+    if (refreshedCa) await new Promise(resolve => setImmediate(resolve));
 
     let leaf = null;
     if (config) {
@@ -329,6 +334,7 @@ export class PhonePairing {
           const watcher = this.sessionWatchers.get(`${deviceId}:${sessionId}`);
           return Boolean(watcher && this.now() - watcher.lastPollAt < DEVICE_ONLINE_WINDOW_MS);
         },
+        owned: kind => this.reasons?.covers?.(kind) === true,
         computer: this.hostname,
         now: this.now,
       });
