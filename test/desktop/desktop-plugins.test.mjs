@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ComposioStore } from '../../src/integrations/composio-store.mjs';
 import { DesktopPlugins, pluginLogoUrl } from '../../desktop/electron/plugins.mjs';
+import { TierPolicy } from '../../src/integrations/mcp-tiers.mjs';
 
 const json = body => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
 
@@ -46,6 +47,40 @@ test('desktop plugins expose catalog and owned accounts through the existing Com
     assert.deepEqual(await plugins.disconnectService({ slug: 'gmail' }), { removed: 1 });
     assert.ok(calls.some(call => call.address.includes('/connected_accounts/acc1?revoke_on_delete=true') && call.method === 'DELETE'));
     assert.equal(JSON.stringify(overview).includes('ak_test'), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('plugins overview shows the per-app policy and setting it persists (issue #43)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-plugins-policy-'));
+  const file = path.join(dir, 'composio.json');
+  const tiersFile = path.join(dir, 'mcp-tiers.json');
+  new ComposioStore(file).update({ userId: 'ankita_test', sessionId: 's1' });
+  const fetchImpl = async (url, init = {}) => {
+    const address = String(url);
+    if (address.includes('/auth_configs?')) return json({ items: [] });
+    if (address.includes('/connected_accounts?')) return json({ items: [{ id: 'acc1', toolkit: { slug: 'gmail' }, status: 'ACTIVE', alias: 'work' }] });
+    if (address.includes('/tool_router/session/s1/toolkits?')) return json({ items: [{ slug: 'gmail', is_no_auth: false }] });
+    if (address.includes('/tool_router/session/s1')) return json({ session_id: 's1', mcp: { url: 'https://app.composio.dev/tool_router/v3/s1/mcp' }, config: { user_id: 'ankita_test', multi_account: { enable: true }, auth_configs: {} } });
+    throw new Error(`Unexpected request: ${address}`);
+  };
+  try {
+    const plugins = new DesktopPlugins({ getConfig: () => ({ composioApiKey: 'ak_test' }), storeFile: file, fetchImpl, tiers: new TierPolicy(tiersFile) });
+    const before = await plugins.overview();
+    assert.deepEqual(before.services.gmail.policy, {
+      tier: null, policy: null, label: 'Uses the default', source: 'default', readTier: 0, writeTier: 2,
+    }, 'Gmail reads run free and changes always ask by default');
+
+    const saved = plugins.setServicePolicy({ slug: 'gmail', policy: 'ask' });
+    assert.equal(saved.policy.policy, 'ask');
+    assert.equal(saved.policy.tier, 1);
+    assert.equal(new TierPolicy(tiersFile).appTierFor('composio', 'gmail'), 1, 'the rule survives a reload from disk');
+    const after = await plugins.overview();
+    assert.equal(after.services.gmail.policy.policy, 'ask', 'the page now shows the user rule');
+
+    assert.throws(() => plugins.setServicePolicy({ slug: 'gmail', policy: 'whatever' }), /allow, ask, always, deny/);
+    const cleared = plugins.setServicePolicy({ slug: 'gmail', policy: 'default' });
+    assert.equal(cleared.policy.tier, null);
+    assert.equal(new TierPolicy(tiersFile).appTierFor('composio', 'gmail'), null, 'clearing removes the rule');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

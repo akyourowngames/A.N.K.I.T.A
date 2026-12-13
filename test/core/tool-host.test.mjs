@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ToolHost } from '../../src/core/tool-host.mjs';
-import { TIER_DENY } from '../../src/integrations/mcp-tiers.mjs';
+import { TIER_ASK, TIER_ALWAYS, TIER_DENY } from '../../src/integrations/mcp-tiers.mjs';
 import { COMPUTER_DIRECT_CONFIG, COMPUTER_MCP_ID } from '../../src/integrations/computer-use.mjs';
 import { CHROME_MCP_ID } from '../../src/integrations/browser-plugins.mjs';
 import { MAX_MCP_IMAGES_PER_TOOL_RESULT } from '../../src/integrations/mcp-images.mjs';
@@ -47,6 +47,19 @@ test('explicit blocked MCP tier survives auto approval and direct desktop mode',
   const host = new ToolHost({ context: { ...context, readOnly: false, config: { autoApprove: true, computerUseDirect: true } }, mcp });
   assert.match(text(await host.execute(call('mcp__proof__read'))), /blocked/);
   assert.equal(executed, 0);
+});
+
+test('always-ask MCP tier survives auto-approve, while ask-once is satisfied by it', async () => {
+  for (const [tier, promptsExpected, executionsExpected] of [[TIER_ALWAYS, 1, 0], [TIER_ASK, 0, 1]]) {
+    let prompts = 0, executions = 0;
+    const mcp = { findTool: () => ({}), tierFor: () => ({ tier, label: 'fixture action' }), needsApproval: () => true,
+      approvalDetail: () => 'Fixture mutation', callToolResult: async () => { executions++; return { content: [{ type: 'text', text: 'done' }] }; } };
+    const host = new ToolHost({ context: { ...context, readOnly: false, config: { autoApprove: true } }, mcp,
+      authorize: async () => { prompts++; return false; } });
+    await host.execute(call('mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL'));
+    assert.equal(prompts, promptsExpected, `tier ${tier} prompts`);
+    assert.equal(executions, executionsExpected, `tier ${tier} executions`);
+  }
 });
 
 test('native MCP images and text remain native without API history or client', async () => {

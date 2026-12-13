@@ -1506,6 +1506,13 @@ html[data-theme="slate"] .search-box { background: #1e2931; }
 .plugins-connect-form input:focus, .plugins-connect-form input:focus-visible { outline: none; border-color: var(--accent-edge); }
 .plugins-disconnect-all { margin-top: 27px; }
 .plugins-awaiting { margin-top: 17px !important; color: var(--success) !important; }
+.plugin-row-state.policy { color: var(--text-dim); }
+.plugins-policy { padding-top: 23px; border-top: 1px solid var(--edge); }
+.plugins-policy h3 { margin: 0 0 10px; color: var(--text); font-size: 12px; font-weight: 650; }
+.plugins-policy p { margin: 0 0 6px; color: var(--text-soft); font-size: 11.5px; line-height: 1.55; }
+.plugins-policy .plugins-policy-source { color: var(--text-dim); font-size: 10.5px; }
+.plugins-policy label { display: block; margin: 14px 0 8px; color: var(--text-soft); font-size: 11px; }
+.plugins-policy select { width: 100%; }
 .plugins-confirm-backdrop { z-index: 40; align-items: center; justify-content: center; padding: 20px; }
 .plugins-confirm { width: min(100%, 390px); padding: 26px; border: 1px solid var(--edge-strong); border-radius: 12px; background: var(--surface); box-shadow: 0 25px 80px var(--shadow); }
 .plugins-confirm-icon { color: var(--danger); }
