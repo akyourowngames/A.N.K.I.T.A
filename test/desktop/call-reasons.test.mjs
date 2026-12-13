@@ -7,7 +7,7 @@ import { CallReasons } from '../../desktop/electron/call-reasons.mjs';
 
 const T0 = Date.parse('2026-12-13T12:00:00Z');
 
-function fixture(t, { presence = 'away', mode = 'auto', quietHours = '' } = {}) {
+function fixture(t, { presence = 'away', mode = 'auto', quietHours = '', watchCheck = undefined } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-call-reasons-'));
   let now = T0, seq = 0;
   const events = [], pushes = [], starts = [], approvals = [];
@@ -26,7 +26,7 @@ function fixture(t, { presence = 'away', mode = 'auto', quietHours = '' } = {}) 
   const reasonPresence = { state: presence };
   const service = new CallReasons({
     engine, calls: () => calls, push: () => push, presence: reasonPresence, configDir: dir,
-    emit: event => events.push(event), now: () => now, ids: () => `reason-${++seq}`, tickMs: 1_000_000,
+    emit: event => events.push(event), now: () => now, ids: () => `reason-${++seq}`, tickMs: 1_000_000, watchCheck,
   });
   t.after(() => { service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   return { service, engine, calls, events, pushes, starts, approvals, reasonPresence, advance: ms => { now += ms; } };
@@ -154,4 +154,41 @@ test('a schedule rule fires on its cron once per local day', async t => {
   await service.tick();
   assert.equal(starts.length, 1, 'the accountability call rang');
   assert.equal(starts[0].message, 'Maths revision — Day 4');
+});
+
+test('a watch rule alerts once per real change and never on the first read', async t => {
+  let digest = 'a', reads = 0;
+  const { service, starts, advance } = fixture(t, { watchCheck: async () => { reads += 1; return { value: `v-${digest}`, digest }; } });
+  service.saveRule({ id: 'rule-watch', name: 'CI status', trigger: { kind: 'watch-change', url: 'https://ci.example/status', everyMinutes: 5 }, urgency: 'normal', reasonTemplate: '{name} changed' });
+  await service.tick();
+  assert.equal(reads, 1); assert.equal(starts.length, 0, 'the first read is a baseline, not an alert');
+  digest = 'b';
+  advance(6 * 60_000);
+  await service.tick();
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].message, 'CI status changed');
+  digest = 'c';
+  advance(6 * 60_000);
+  await service.tick();
+  assert.equal(starts.length, 1, 'the per-rule cooldown still holds');
+});
+
+test('a connected reason call leaves one honest summary line in memory', async t => {
+  let saved = null;
+  const f = fixture(t);
+  f.engine.assistant = () => ({ memorySave: payload => { saved = payload; } });
+  f.service.saveRule(jobRule());
+  f.service.handle({ type: 'routine-failed', routineId: 'job-a', runId: 'run-1', status: 'timeout', threadId: 'chief' });
+  const reason = f.service.list()[0];
+  f.service.onCallEvent({ type: 'call-state', call: { id: 'call-1', phase: 'ringing', reason: { id: reason.id } } });
+  f.advance(60_000);
+  f.service.onCallEvent({ type: 'call-state', call: { id: 'call-1', phase: 'active' } });
+  await f.service.act(reason.id, 'approve');
+  f.advance(90_000);
+  f.service.onCallEvent({ type: 'call-state', call: { id: null, phase: 'idle' }, endedReason: 'ended' });
+  assert.ok(saved);
+  assert.equal(saved.kind, 'fact');
+  assert.match(saved.text, /Reason call about "Job failed: job-a"/);
+  assert.match(saved.text, /spoke 1m 30s/);
+  assert.match(saved.text, /Outcome: approved/);
 });

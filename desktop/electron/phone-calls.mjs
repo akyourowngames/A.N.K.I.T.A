@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { CALL_RING_TTL_MS, CALL_ACTIVE_MAX_MS, CALL_MESSAGE_CHARS, CALL_FRAME_BYTES, CALL_FRAME_MIN_INTERVAL_MS } from '../shared/phone-pairing.mjs';
 import { CALL_EVENT, CALL_SOURCES } from '../shared/calls.mjs';
 import { CALL_SIGNAL_ENTRIES } from '../shared/phone-pairing.mjs';
+import { safeTarget } from './capture-args.mjs';
 
 const JPEG_PREFIX = 'data:image/jpeg;base64,';
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -50,7 +51,7 @@ export class PhoneCalls {
     const at = this.now();
     const ttl = Number.isFinite(Number(ringTtlMs)) && Number(ringTtlMs) > 0 ? Number(ringTtlMs) : this.ringTtlMs;
     this.call = { id: this.ids(), threadId, threadName: this.#threadName(threadId), message: String(message || '').slice(0, CALL_MESSAGE_CHARS),
-      phase: 'ringing', source, device: String(device || ''), startedAt: at, acceptedAt: 0, phoneFrameAt: 0, phoneFrame: null, videoReady: false, deviceId: null,
+      phase: 'ringing', source, device: safeTarget(device), startedAt: at, acceptedAt: 0, phoneFrameAt: 0, phoneFrame: null, videoReady: false, deviceId: null,
       reason: reason && typeof reason === 'object' ? reason : null, ringTtlMs: ttl };
     this.ringTimer = setTimeout(() => { if (this.call?.phase === 'ringing') void this.end('no-answer'); }, ttl);
     this.ringTimer.unref?.();
@@ -96,8 +97,8 @@ export class PhoneCalls {
 
   async setDevice(device, camera) {
     const call = this.#requireActive(device);
-    const name = String(camera || '').trim();
-    if (!name || name.length > 120) throw new Error('Choose a camera on this computer.');
+    const name = safeTarget(camera);
+    if (!name) throw new Error('Choose a camera on this computer.');
     call.device = name; call.videoReady = false;
     this.#publish();
     await this.capture?.stop?.().catch(() => {});

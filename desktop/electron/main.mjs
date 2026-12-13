@@ -456,7 +456,7 @@ function createWindow() {
       push: { notifyCall: payload => phonePairing?.push?.notifyCall?.(payload) },
       createAudio: ({ call, sendSignal, onState }) => new CallAudio({ engine, getConfig: () => engine?.config || {},
         threadId: call.threadId, sendSignal, onState }),
-      emit: event => sendToWindows(event),
+      emit: event => { sendToWindows(event); callReasons?.onCallEvent?.(event); },
     });
   }
   if (engine) engine.phoneCalls = phoneCalls;

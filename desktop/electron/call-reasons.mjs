@@ -7,16 +7,20 @@ import {
 import { callPolicy, policyState } from '../../src/automation/call-policy.mjs';
 import { inQuietHours, localClock } from '../../src/automation/notify.mjs';
 import { cronFire } from '../../src/automation/cron.mjs';
+import { checkWatch } from '../../src/automation/watcher.mjs';
 import { isFinalTaskStatus } from '../shared/background-task.mjs';
 
 const RULES_VERSION = 1;
 const TICK_MS = 30_000; // Milliseconds between schedule/snooze/held sweeps.
 const CATCH_UP_MS = 30 * 60_000; // A missed accountability call older than this is skipped.
 const FINAL_FAILED = new Set(['failed', 'cancelled', 'timeout', 'budget_exceeded', 'rejected', 'interrupted']);
-const RULE_KINDS = new Set(['job-end', 'job-failed', 'job-approval', 'task-end', 'task-error', 'schedule', 'approval']);
+const RULE_KINDS = new Set(['job-end', 'job-failed', 'job-approval', 'task-end', 'task-error', 'schedule', 'approval', 'watch-change']);
+const WATCH_MIN_MINUTES = 5; // A watch rule never polls faster than this.
 const MINUTE_MS = 60_000;
 
 const text = (value, limit) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, limit);
+const render = (template, values) => text(template, CALL_REASON_LIMITS.REASON_CHARS)
+  .replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
 const iso = value => new Date(value).toISOString();
 
 function cleanChips(value) {
@@ -45,6 +49,10 @@ function normalizeRule(value) {
       threadId: text(trigger.threadId, 64) || null,
       cron: text(trigger.cron, 80) || null,
       at: Number.isFinite(Date.parse(trigger.at)) ? new Date(trigger.at).toISOString() : null,
+      url: /^https:\/\//i.test(String(trigger.url || '')) ? text(trigger.url, 500) : null,
+      regex: text(trigger.regex, 200) || null,
+      selector: text(trigger.selector, 200) || null,
+      everyMinutes: Number.isFinite(Number(trigger.everyMinutes)) ? Math.max(WATCH_MIN_MINUTES, Math.min(1440, Number(trigger.everyMinutes))) : 15,
       minDurationMinutes: Number.isFinite(Number(trigger.minDurationMinutes)) ? Math.max(0, Number(trigger.minDurationMinutes)) : 10,
     },
     urgency,
@@ -70,7 +78,7 @@ function normalizeRule(value) {
  * delegated to the pure callPolicy so caps and quiet hours stay testable.
  */
 export class CallReasons {
-  constructor({ engine, calls = null, push = null, presence = null, configDir, emit = () => {}, now = Date.now, ids = randomUUID, tickMs = TICK_MS } = {}) {
+  constructor({ engine, calls = null, push = null, presence = null, configDir, emit = () => {}, now = Date.now, ids = randomUUID, tickMs = TICK_MS, watchCheck = checkWatch } = {}) {
     this.engine = engine;
     this.callsOf = typeof calls === 'function' ? calls : () => calls;
     this.pushOf = typeof push === 'function' ? push : () => push;
@@ -90,6 +98,9 @@ export class CallReasons {
     this.timer = null;
     this.writeTail = Promise.resolve();
     this.lastSchedule = new Map();
+    this.watchState = {};
+    this.watchCheck = watchCheck;
+    this.activeCall = null;
     this.#load();
   }
 
@@ -112,7 +123,8 @@ export class CallReasons {
       const all = Array.isArray(rules?.rules) ? rules.rules.map(normalizeRule).filter(Boolean) : [];
       this.rules = all.filter(rule => !rule.proposedAt);
       this.proposals = all.filter(rule => rule.proposedAt).slice(-CALL_REASON_LIMITS.PROPOSALS_MAX);
-    } catch { this.rules = []; this.proposals = []; }
+      this.watchState = rules?.watches && typeof rules.watches === 'object' && !Array.isArray(rules.watches) ? rules.watches : {};
+    } catch { this.rules = []; this.proposals = []; this.watchState = {}; }
     try { this.state = policyState(JSON.parse(fs.readFileSync(this.stateFile, 'utf8'))); } catch { this.state = policyState(); }
   }
 
@@ -126,7 +138,7 @@ export class CallReasons {
     }).catch(() => {});
     return this.writeTail;
   }
-  #saveRules() { return this.#write(this.rulesFile, { version: RULES_VERSION, rules: [...this.rules, ...this.proposals] }); }
+  #saveRules() { return this.#write(this.rulesFile, { version: RULES_VERSION, rules: [...this.rules, ...this.proposals], watches: this.watchState }); }
   #saveState() { return this.#write(this.stateFile, this.state); }
 
   get quietHours() { return text(this.engine?.config?.quietHours, 20); }
@@ -276,6 +288,7 @@ export class CallReasons {
     this.#releaseHeld();
     this.#snoozes(time);
     this.#schedules(time);
+    await this.#watches(time);
   }
 
   #sweep(time) {
@@ -321,6 +334,61 @@ export class CallReasons {
         key: `${rule.id}:${day}`, actions: ['decline', 'snooze', 'text'],
       });
     }
+  }
+
+  async #watches(time) {
+    for (const rule of this.rules.filter(entry => entry.enabled && entry.trigger.kind === 'watch-change' && entry.trigger.url)) {
+      const state = this.watchState[rule.id] || {};
+      const interval = Math.max(WATCH_MIN_MINUTES, Number(rule.trigger.everyMinutes) || 15) * MINUTE_MS;
+      if (state.checkedAt && time - Date.parse(state.checkedAt) < interval) continue;
+      state.checkedAt = new Date(time).toISOString();
+      let result;
+      try { result = await this.watchCheck({ url: rule.trigger.url, regex: rule.trigger.regex || '', selector: rule.trigger.selector || '' }); }
+      catch { this.watchState[rule.id] = state; continue; }
+      if (!result || result.error || !result.digest) { this.watchState[rule.id] = state; void this.#saveRules(); continue; }
+      const firstObservation = !state.digest;
+      if (!firstObservation && result.digest !== state.digest && result.digest !== state.alertedDigest) {
+        state.alertedDigest = result.digest;
+        this.#offer(rule, {
+          source: 'watch', threadId: rule.scope.threadId,
+          reason: rule.reasonTemplate ? render(rule.reasonTemplate, { name: rule.name, status: 'changed' }) : `Changed: ${rule.name}`,
+          detail: text(result.value ?? '', CALL_REASON_LIMITS.DETAIL_CHARS),
+          chips: [{ kind: 'project', text: text(rule.name, CALL_REASON_LIMITS.CHIP_CHARS) }],
+          key: `${rule.id}:watch:${result.digest}`,
+        });
+      }
+      state.digest = result.digest;
+      this.watchState[rule.id] = state;
+      void this.#saveRules();
+    }
+  }
+
+  /** Track reason-call lifetime so a connected call can leave one honest line. */
+  onCallEvent(event) {
+    if (!event || event.type !== 'call-state') return;
+    const call = event.call && typeof event.call === 'object' ? event.call : {};
+    if (call.phase === 'ringing' && call.reason && typeof call.reason.id === 'string') {
+      this.activeCall = { callId: call.id, reasonId: call.reason.id, answeredAt: null };
+      return;
+    }
+    if (!this.activeCall) return;
+    if (call.phase === 'active' && call.id === this.activeCall.callId) { this.activeCall.answeredAt = this.now(); return; }
+    if (call.phase === 'idle') {
+      const active = this.activeCall;
+      this.activeCall = null;
+      if (active.answeredAt) this.#summarize(active, event.endedReason);
+    }
+  }
+
+  #summarize(active, endedReason) {
+    const reason = this.reasons.get(active.reasonId);
+    const seconds = Math.max(0, Math.round((this.now() - active.answeredAt) / 1000));
+    const spoke = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60 ? ` ${seconds % 60}s` : ''}`;
+    const outcome = reason?.resolution ? `Outcome: ${reason.resolution}.` : 'Reason stayed open.';
+    const ending = endedReason && endedReason !== 'ended' && endedReason !== 'phone-ended' ? ` Call ended: ${endedReason}.` : '';
+    const line = `Reason call about "${reason?.reason || 'an update'}" — answered, spoke ${spoke}. ${outcome}${ending}`
+      .replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 400);
+    try { this.engine?.assistant?.()?.memorySave?.({ text: line, kind: 'fact' }); } catch { /* Memory is best effort. */ }
   }
 
   /** Ring the phone for one card at the user's explicit request. */

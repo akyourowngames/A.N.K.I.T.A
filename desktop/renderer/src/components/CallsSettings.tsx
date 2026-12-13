@@ -12,11 +12,12 @@ const KINDS = [
   { id: 'task-error', label: 'A background task fails' },
   { id: 'approval', label: 'An action needs approval' },
   { id: 'schedule', label: 'A time I choose (accountability call)' },
+  { id: 'watch-change', label: 'A watched page changes' },
 ];
 const URGENCIES = [{ id: 'silent', label: 'Silent — card only' }, { id: 'normal', label: 'Normal — one ring' }, { id: 'urgent', label: 'Urgent — rings through' }];
 
-type Draft = { name: string; kind: string; target: string; urgency: string; template: string; cron: string; allowedAtNight: boolean; cooldownMinutes: string };
-const EMPTY: Draft = { name: '', kind: 'job-failed', target: '', urgency: 'normal', template: '', cron: '', allowedAtNight: false, cooldownMinutes: '30' };
+type Draft = { name: string; kind: string; target: string; urgency: string; template: string; cron: string; url: string; regex: string; everyMinutes: string; allowedAtNight: boolean; cooldownMinutes: string };
+const EMPTY: Draft = { name: '', kind: 'job-failed', target: '', urgency: 'normal', template: '', cron: '', url: '', regex: '', everyMinutes: '15', allowedAtNight: false, cooldownMinutes: '30' };
 
 /** "When Ankita may call me": rules, daily budget and presence in one place. */
 export function CallsSettings() {
@@ -52,6 +53,13 @@ export function CallsSettings() {
       const cron = draft.cron.trim();
       if (!cron) { setNotice('Write a schedule like 0 19 * * * for 7 pm daily.'); return; }
       trigger.cron = cron;
+    }
+    if (draft.kind === 'watch-change') {
+      const url = draft.url.trim();
+      if (!/^https:\/\//i.test(url)) { setNotice('Watches need an https page address.'); return; }
+      trigger.url = url;
+      trigger.regex = draft.regex.trim();
+      trigger.everyMinutes = Number(draft.everyMinutes) || 15;
     }
     save({
       name: draft.name.trim(), trigger, urgency: draft.urgency,
@@ -103,6 +111,11 @@ export function CallsSettings() {
       <div className="settings-field"><label htmlFor="call-rule-kind">When</label><select id="call-rule-kind" value={draft.kind} onChange={event => setDraft({ ...draft, kind: event.target.value })}>{KINDS.map(kind => <option key={kind.id} value={kind.id}>{kind.label}</option>)}</select></div>
       {(draft.kind.startsWith('job-') || draft.kind === 'task-end' || draft.kind === 'task-error') && <div className="settings-field"><label htmlFor="call-rule-target">Only this job or conversation (blank means any)</label><input id="call-rule-target" value={draft.target} onChange={event => setDraft({ ...draft, target: event.target.value })} /></div>}
       {draft.kind === 'schedule' && <div className="settings-field"><label htmlFor="call-rule-cron">Schedule</label><input id="call-rule-cron" value={draft.cron} onChange={event => setDraft({ ...draft, cron: event.target.value })} placeholder="0 19 * * *" /><small>Five fields: minute hour day month weekday. Times use your timezone.</small></div>}
+      {draft.kind === 'watch-change' && <>
+        <div className="settings-field"><label htmlFor="call-rule-url">Page address</label><input id="call-rule-url" value={draft.url} onChange={event => setDraft({ ...draft, url: event.target.value })} placeholder="https://ci.example.com/status" /></div>
+        <div className="settings-field"><label htmlFor="call-rule-regex">Pattern to watch (optional)</label><input id="call-rule-regex" value={draft.regex} onChange={event => setDraft({ ...draft, regex: event.target.value })} placeholder="status: (\w+)" /><small>Only this captured text is compared between checks.</small></div>
+        <div className="settings-field"><label htmlFor="call-rule-every">Check every minutes</label><input id="call-rule-every" type="number" min={5} value={draft.everyMinutes} onChange={event => setDraft({ ...draft, everyMinutes: event.target.value })} /></div>
+      </>}
       <div className="settings-field"><label htmlFor="call-rule-urgency">How loud</label><select id="call-rule-urgency" value={draft.urgency} onChange={event => setDraft({ ...draft, urgency: event.target.value })}>{URGENCIES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></div>
       <div className="settings-field"><label htmlFor="call-rule-template">Reason line</label><input id="call-rule-template" value={draft.template} onChange={event => setDraft({ ...draft, template: event.target.value })} placeholder="The {name} run failed" /></div>
       <div className="settings-field"><label htmlFor="call-rule-cooldown">Minimum minutes between calls</label><input id="call-rule-cooldown" type="number" min={0} value={draft.cooldownMinutes} onChange={event => setDraft({ ...draft, cooldownMinutes: event.target.value })} /></div>
