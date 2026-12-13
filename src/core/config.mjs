@@ -460,6 +460,23 @@ export function loadConfig(envPath = path.join(process.cwd(), ".env"), { globalE
     })(),
     // A named provider preset for voice-only turns (see VOICE_PROVIDER).
     voiceProvider: (pick("VOICE_PROVIDER") || DEFAULTS.voiceProvider).trim().toLowerCase(),
+    // Named custom provider slots, max 5. CUSTOM_1_* through CUSTOM_5_*.
+    // Existing API_BASE/API_KEY are treated as slot 1 for backwards compatibility.
+    customProvider1Name: pick("CUSTOM_1_NAME") || (pick("API_BASE") ? "Custom provider 1" : ""),
+    customProvider1ApiBase: pick("CUSTOM_1_API_BASE") || pick("API_BASE") || "",
+    customProvider1ApiKey: pick("CUSTOM_1_API_KEY") || pick("API_KEY") || "",
+    customProvider2Name: pick("CUSTOM_2_NAME") || "",
+    customProvider2ApiBase: pick("CUSTOM_2_API_BASE") || "",
+    customProvider2ApiKey: pick("CUSTOM_2_API_KEY") || "",
+    customProvider3Name: pick("CUSTOM_3_NAME") || "",
+    customProvider3ApiBase: pick("CUSTOM_3_API_BASE") || "",
+    customProvider3ApiKey: pick("CUSTOM_3_API_KEY") || "",
+    customProvider4Name: pick("CUSTOM_4_NAME") || "",
+    customProvider4ApiBase: pick("CUSTOM_4_API_BASE") || "",
+    customProvider4ApiKey: pick("CUSTOM_4_API_KEY") || "",
+    customProvider5Name: pick("CUSTOM_5_NAME") || "",
+    customProvider5ApiBase: pick("CUSTOM_5_API_BASE") || "",
+    customProvider5ApiKey: pick("CUSTOM_5_API_KEY") || "",
     voiceModel: pick("VOICE_MODEL") || DEFAULTS.voiceModel,
     voiceApiBase: pick("VOICE_API_BASE") || DEFAULTS.voiceApiBase,
     voiceApiKey: pick("VOICE_API_KEY") || DEFAULTS.voiceApiKey,
