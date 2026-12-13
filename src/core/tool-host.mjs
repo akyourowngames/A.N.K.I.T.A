@@ -14,7 +14,7 @@ import { browserScreenshotImage } from '../../tools/browser/screenshots.mjs';
 import { phoneScreenshotImage, MAX_PHONE_SCREENSHOTS_PER_TURN } from '../../tools/phone/screenshots.mjs';
 import { isBrowserMcpTool, MANAGED_BROWSER_REQUIRED } from '../integrations/browser-routing.mjs';
 import { parseToolName } from '../integrations/mcp-manager.mjs';
-import { TIER_DENY } from '../integrations/mcp-tiers.mjs';
+import { TIER_ALWAYS, TIER_DENY } from '../integrations/mcp-tiers.mjs';
 import { COMPUTER_MCP_ID, COMPUTER_DIRECT_CONFIG, COMPUTER_POINTER_SESSION, COMPUTER_TOOLS, computerObservationTargets, formatComputerTargets } from '../integrations/computer-use.mjs';
 import { validMcpImage, MAX_MCP_IMAGES_PER_TOOL_RESULT } from '../integrations/mcp-images.mjs';
 import { JOB_EXECUTION_COMPLETE } from '../automation/job-policy.mjs';
@@ -223,7 +223,11 @@ export class ToolHost {
       return deniedTier(decision, mcp, name);
     }
     if (direct) mcp.recordTierDecision?.(name, 'allowed');
-    const automatic = automaticApproval(ctx) || permissionModeOf(ctx) === 'full';
+    // Tier 2 is "always ask": AUTO_APPROVE and full access may satisfy tier 1
+    // ("ask once"), but a tier-2 action (send, delete, publish, a locked-down
+    // app's writes) asks every time unless the user explicitly allowed that
+    // exact action or app, which resolves to tier 0 instead.
+    const automatic = (automaticApproval(ctx) || permissionModeOf(ctx) === 'full') && decision?.tier !== TIER_ALWAYS;
     if (!direct && mcp.needsApproval(name, args) && !automatic) {
       const ok = await this.approve(name, mcp.approvalDetail(name, args), ctx.signal);
       mcp.recordTierDecision?.(name, ok === true ? 'allowed' : 'denied');
@@ -269,7 +273,10 @@ export class ToolHost {
     const decision = permissionDecision(ctx, tool.name, args);
     if (native ? needsApproval(tool.name, args, ctx) : runtimeToolFlag(tool, 'needsApproval', args, ctx) !== false) {
       const neverAuto = tool.neverAutoApprove?.(args, ctx) === true;
-      if (neverAuto && !legacyAuto && mode === 'auto') return textResult(`Error: ${tool.name} can change approval settings, which auto-approve is not allowed to do. Ask the user to run it interactively.`);
+      // A never-auto-approve call (loosening approval tiers) must not slip
+      // through AUTO_APPROVE either: unattended jobs carry auto-approve, and
+      // silently persisting a lower tier would weaken every later session.
+      if (neverAuto && (legacyAuto || mode === 'auto')) return textResult(`Error: ${tool.name} can change approval settings, which auto-approve is not allowed to do. Ask the user to run it interactively.`);
       const automatic = legacyAuto || (decision === 'allow' && !neverAuto);
       const preview = tool.approval ? await tool.approval(args, ctx, ctx.ui) : null;
       const detail = redactText(typeof preview === 'string' && preview.trim() ? preview :

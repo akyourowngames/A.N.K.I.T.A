@@ -2,16 +2,16 @@ import { COMPOSIO_FILE, MCP_TIERS_FILE } from '../../src/core/config.mjs';
 import { ComposioStore } from '../../src/integrations/composio-store.mjs';
 import { connectionMode, listToolkits, connectedServices, authorize, removeAccount, removeService, canonicalSlug } from '../../src/integrations/composio.mjs';
 import { connectComposio } from '../../src/integrations/composio-oauth.mjs';
-import { TierPolicy, TIER_AUTO, TIER_ALWAYS, TIER_LABELS } from '../../src/integrations/mcp-tiers.mjs';
+import { TierPolicy, TIER_AUTO, TIER_ASK, TIER_ALWAYS, TIER_DENY, TIER_LABELS, describeServicePolicy } from '../../src/integrations/mcp-tiers.mjs';
 import { deprecationNotice } from '../../src/integrations/composio-deprecation.mjs';
 import { COMPOSIO_ACTIONS } from '../../src/core/commands.mjs';
 
 export const name = 'composio';
-export const description = 'Manage connected apps such as Gmail, Slack, Notion, Calendar, Drive and GitHub. Actions: status, list, accounts, search, connect, disconnect, reload, tiers, allow, always, deny. This tool only manages connections; app actions run through the MCP approval tiers, so sending or deleting always asks first.';
+export const description = 'Manage connected apps such as Gmail, Slack, Notion, Calendar, Drive and GitHub. Actions: status, list, accounts, search, connect, disconnect, reload, tiers, allow, ask, always, deny, default. This tool only manages connections; app actions run through the MCP approval tiers, so reading runs free and sending or deleting asks first unless the user allowed that app.';
 export const parameters = {
   type: 'object',
   properties: {
-    action: { type: 'string', description: 'status, list, accounts, search, connect, disconnect, reload, tiers, allow, always, or deny' },
+    action: { type: 'string', description: 'status, list, accounts, search, connect, disconnect, reload, tiers, allow, ask, always, deny, or default' },
     service: { type: 'string', description: 'App slug, e.g. gmail or slack' },
     query: { type: 'string', description: 'Search text for app catalog' },
     alias: { type: 'string', description: 'Optional account alias when connecting' },
@@ -31,7 +31,7 @@ export const parameters = {
  * weaken protection is a tier change, so those ask. In particular a model must
  * not be able to grant itself tier 0 on Gmail.
  */
-const TIER_MUTATIONS = new Set(['allow', 'always', 'deny']);
+const TIER_MUTATIONS = new Set(['allow', 'ask', 'always', 'deny', 'default']);
 export const needsApproval = (args = {}) => TIER_MUTATIONS.has(String(args.action || 'status').toLowerCase());
 
 /**
@@ -75,10 +75,15 @@ export async function run(args = {}, ctx = {}) {
   }
   if (action === 'accounts') {
     const services = await connectedServices(cfg, fetchImpl);
+    const policy = policyFor(ctx);
     const entries = Object.entries(services).filter(([slug]) => !args.service || slug === args.service);
-    return entries.length ? entries.map(([slug, state]) =>
-      `${slug}: ${state.status}; ${state.accounts?.length || 0} account(s)${state.accounts?.length ? `\n${state.accounts.map(a => `  ${a.id}${a.alias ? ` (${a.alias})` : ''}: ${a.status}`).join('\n')}` : ''}`
-    ).join('\n') : 'No connected accounts.';
+    return entries.length ? entries.map(([slug, state]) => {
+      const rule = describeServicePolicy(policy, SERVER_ID, slug);
+      const ruleText = rule.source === 'your rule'
+        ? `your rule: ${TIER_LABELS[rule.tier]} for everything`
+        : `reads: ${TIER_LABELS[rule.readTier]}; changes: ${TIER_LABELS[rule.writeTier]}`;
+      return `${slug}: ${state.status}; ${state.accounts?.length || 0} account(s); ${ruleText}${state.accounts?.length ? `\n${state.accounts.map(a => `  ${a.id}${a.alias ? ` (${a.alias})` : ''}: ${a.status}`).join('\n')}` : ''}`;
+    }).join('\n') : 'No connected accounts.';
   }
   if (action === 'connect') {
     if (!args.service) return 'Error: service is required, e.g. gmail.';
@@ -125,17 +130,22 @@ export async function run(args = {}, ctx = {}) {
       `Decisions so far: ${stats.allowed} approved, ${stats.asked} pending/ask-once, ${stats.denied} denied.`,
     ].filter(Boolean).join('\n');
   }
-  if (action === 'allow' || action === 'always' || action === 'deny') {
+  if (action === 'allow' || action === 'ask' || action === 'always' || action === 'deny' || action === 'default') {
     const tool = String(args.tool || '').trim();
     const service = String(args.service || '').trim().toLowerCase();
-    if (action === 'deny' && !tool) return 'Error: deny needs a specific tool slug; refusing to blocklist a whole app.';
     if (!tool && !service) return 'Error: give a service (e.g. gmail) or a tool slug (e.g. GMAIL_SEND_EMAIL).';
     const policy = policyFor(ctx);
-    if (action === 'deny') {
+    if (action === 'deny' && tool) {
       policy.block(SERVER_ID, tool);
       return `Blocked ${tool}: calls are refused without running (tier 3).`;
     }
-    const tier = action === 'allow' ? TIER_AUTO : TIER_ALWAYS;
+    if (action === 'default') {
+      if (tool) return 'Error: default resets a whole app rule; give a service (e.g. gmail), not a tool slug.';
+      policy.clearAppTier(SERVER_ID, service);
+      const rule = describeServicePolicy(policy, SERVER_ID, service);
+      return `${service} is back on the default rule: reads ${TIER_LABELS[rule.readTier]}, changes ${TIER_LABELS[rule.writeTier]}.`;
+    }
+    const tier = action === 'allow' ? TIER_AUTO : action === 'ask' ? TIER_ASK : action === 'deny' ? TIER_DENY : TIER_ALWAYS;
     const key = tool || `app:${service}`;
     policy.setTier(SERVER_ID, key, tier);
     return `${key} is now tier ${tier} (${TIER_LABELS[tier]}).`;

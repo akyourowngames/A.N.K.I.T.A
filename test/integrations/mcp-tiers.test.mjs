@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { McpManager } from '../../src/integrations/mcp-manager.mjs';
 import {
-  TierPolicy, resolveTier, heuristicTier, enclosedActions, splitSlug, describeCall,
+  TierPolicy, resolveTier, heuristicTier, enclosedActions, splitSlug, describeCall, describeServicePolicy,
   TIER_AUTO, TIER_ASK, TIER_ALWAYS, TIER_DENY,
   COMPOSIO_SEARCH_TOOLS, COMPOSIO_MULTI_EXECUTE_TOOL, COMPOSIO_MANAGE_CONNECTIONS,
 } from '../../src/integrations/mcp-tiers.mjs';
@@ -27,7 +27,9 @@ function composioManager(policy = new TierPolicy()) {
 
 test('only an explicit read-only hint is auto-allowed, and heuristics never deny', () => {
   assert.equal(heuristicTier({ tool: { annotations: { readOnlyHint: true } } }), TIER_AUTO);
-  assert.equal(heuristicTier({ tool: { name: 'gmail_get_profile', annotations: {} } }), TIER_ASK, 'unknown means ask');
+  assert.equal(heuristicTier({ tool: { name: 'gmail_get_profile', annotations: {} } }), TIER_AUTO, 'a get action is a read and runs free');
+  assert.equal(heuristicTier({ tool: { name: 'github_create_issue', annotations: {} } }), TIER_ASK, 'a create asks');
+  assert.equal(heuristicTier({ tool: { name: 'github_get_or_create_repo', annotations: {} } }), TIER_ASK, 'a mutating word beats a read word in the same slug');
   for (const verb of ['GMAIL_SEND_EMAIL', 'github_delete_repo', 'notion_publish_page', 'stripe_create_payment']) {
     assert.equal(heuristicTier({ tool: { name: verb, annotations: {} } }), TIER_ALWAYS, `${verb} must always ask`);
   }
@@ -43,16 +45,54 @@ test('a meta-tool is judged by the worst action it encloses', () => {
   const read = resolveTier({ serverId: 'composio', toolName: COMPOSIO_MULTI_EXECUTE_TOOL, tool: metaTool(COMPOSIO_MULTI_EXECUTE_TOOL), args: { tools: [{ slug: 'GITHUB_LIST_REPOSITORIES' }] } });
   const send = resolveTier({ serverId: 'composio', toolName: COMPOSIO_MULTI_EXECUTE_TOOL, tool: metaTool(COMPOSIO_MULTI_EXECUTE_TOOL), args: { tools: [{ slug: 'GMAIL_SEND_EMAIL' }] } });
   const mixed = resolveTier({ serverId: 'composio', toolName: COMPOSIO_MULTI_EXECUTE_TOOL, tool: metaTool(COMPOSIO_MULTI_EXECUTE_TOOL), args: { tools: [{ slug: 'GITHUB_LIST_REPOSITORIES' }, { slug: 'GMAIL_SEND_EMAIL' }] } });
-  assert.equal(read.tier, TIER_ASK, 'a read on an app with no locked default is ask-once');
+  assert.equal(read.tier, TIER_AUTO, 'a read-only action runs free (issue #43)');
   assert.equal(send.tier, TIER_ALWAYS, 'sending is always-ask');
   assert.equal(mixed.tier, TIER_ALWAYS, 'one destructive action lifts the whole call');
   assert.equal(mixed.actions.length, 2);
 });
 
-test('the locked Gmail default is always-ask, so even a Gmail read is not silent', () => {
+test('the locked Gmail default is always-ask for writes, while Gmail reads run free', () => {
   const readMail = resolveTier({ serverId: 'composio', toolName: COMPOSIO_MULTI_EXECUTE_TOOL, tool: metaTool(COMPOSIO_MULTI_EXECUTE_TOOL), args: { tools: [{ slug: 'GMAIL_FETCH_EMAILS' }] } });
-  assert.equal(readMail.tier, TIER_ALWAYS, 'mail is the highest-regret app, so the whole app starts at always-ask');
-  assert.match(readMail.reason, /app rule \(gmail\)/);
+  assert.equal(readMail.tier, TIER_AUTO, 'reading mail changes nothing, so it needs no prompt');
+  assert.equal(readMail.reason, 'heuristic');
+  const writeMail = resolveTier({ serverId: 'composio', toolName: COMPOSIO_MULTI_EXECUTE_TOOL, tool: metaTool(COMPOSIO_MULTI_EXECUTE_TOOL), args: { tools: [{ slug: 'GMAIL_CREATE_DRAFT' }] } });
+  assert.equal(writeMail.tier, TIER_ALWAYS, 'mail writes stay locked down by the shipped default');
+  assert.match(writeMail.reason, /app rule \(gmail\)/);
+});
+
+test('mutating actions on ordinary apps ask, and a whole-app deny blocks reads too', () => {
+  const post = resolveTier({ serverId: 'composio', toolName: COMPOSIO_MULTI_EXECUTE_TOOL, tool: metaTool(COMPOSIO_MULTI_EXECUTE_TOOL), args: { tools: [{ slug: 'SLACK_POST_MESSAGE' }] } });
+  assert.equal(post.tier, TIER_ASK, 'posting asks');
+
+  const policy = new TierPolicy();
+  policy.setTier('composio', 'app:gmail', TIER_DENY);
+  for (const slug of ['GMAIL_FETCH_EMAILS', 'GMAIL_SEND_EMAIL']) {
+    const decision = resolveTier({ serverId: 'composio', toolName: COMPOSIO_MULTI_EXECUTE_TOOL, tool: metaTool(COMPOSIO_MULTI_EXECUTE_TOOL), args: { tools: [{ slug }] }, policy });
+    assert.equal(decision.tier, TIER_DENY, `a per-app deny blocks ${slug}`);
+  }
+});
+
+test('an explicit app rule in toolkit spelling still matches the action app', () => {
+  const policy = new TierPolicy();
+  policy.setTier('composio', 'app:google_drive', TIER_ASK);
+  assert.equal(policy.appTierFor('composio', 'googledrive'), TIER_ASK);
+  const read = resolveTier({ serverId: 'composio', toolName: COMPOSIO_MULTI_EXECUTE_TOOL, tool: metaTool(COMPOSIO_MULTI_EXECUTE_TOOL), args: { tools: [{ slug: 'GOOGLEDRIVE_FETCH_FILE' }] }, policy });
+  assert.equal(read.tier, TIER_ASK, 'the user rule for google_drive covers googledrive actions, reads included');
+});
+
+test('describeServicePolicy reports the effective rule the Plugins page shows', () => {
+  const policy = new TierPolicy();
+  assert.deepEqual(describeServicePolicy(policy, 'composio', 'gmail'), {
+    tier: null, policy: null, label: 'Uses the default', source: 'default', readTier: TIER_AUTO, writeTier: TIER_ALWAYS,
+  });
+  assert.equal(describeServicePolicy(policy, 'composio', 'slack').writeTier, TIER_ASK, 'other apps ask before changes by default');
+  policy.setTier('composio', 'app:gmail', TIER_ASK);
+  const ruled = describeServicePolicy(policy, 'composio', 'gmail');
+  assert.equal(ruled.source, 'your rule');
+  assert.equal(ruled.policy, 'ask');
+  assert.equal(ruled.readTier, TIER_ASK, 'an explicit app rule covers reads too');
+  policy.clearAppTier('composio', 'gmail');
+  assert.equal(describeServicePolicy(policy, 'composio', 'gmail').tier, null, 'clearing returns to the default');
 });
 
 test('the approval card names the action, never the meta-tool', () => {
