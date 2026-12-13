@@ -84,6 +84,11 @@ Local-first: conversations, memory, files and pairing keys stay on your computer
   </a>
 </p>
 
+## Community contributions
+
+- [Pradyumna Parida (@Pradyumna-red)](https://github.com/Pradyumna-red) — the [codebase-tour skill](skills/codebase-tour/SKILL.md), our first community skill ([PR #69](https://github.com/akyourowngames/A.N.K.I.T.A/pull/69)).
+- [Flávio Martil (@flaviomartil)](https://github.com/flaviomartil) — safer connected-app permissions: per-app allow/ask/always/deny rules with a visible policy in Plugins ([PR #94](https://github.com/akyourowngames/A.N.K.I.T.A/pull/94)).
+
 ## 🔗 More
 
 [Website](https://ankita-sable.vercel.app) · [Releases](https://github.com/akyourowngames/A.N.K.I.T.A/releases) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE) · [Android app](https://github.com/akyourowngames/ankita-mobile)
