@@ -97,16 +97,13 @@ test('cold Windows shell startup cannot block the caller event loop', { skip: pr
   assert.ok(await heartbeat < heartbeatBudgetMs, 'native shell creation must not stall the caller heartbeat');
 });
 
-test('a launcher shell-spawn failure remains a failed job with its original error', { skip: process.platform !== 'win32' }, async t => {
+test('a missing working folder is refused before any job starts', { skip: process.platform !== 'win32' }, async t => {
   const { command, ctx } = fixture(t, IDLE_JOB_SOURCE);
-  // A deliberately removed cwd exercises a real native launch failure in the
-  // worker, rather than replacing the launcher or its result with a mock.
+  // The workspace guard answers before the launcher runs; nothing is spawned.
   ctx.cwd = path.join(ctx.cwd, 'missing-working-directory');
-  await run({ command }, ctx);
-  const job = [...ctx.state.jobs.values()][0];
-  assert.equal(job.done, true);
-  assert.match(job.error, /ENOENT/);
-  assert.equal(JSON.parse(status({ job_id: job.id }, ctx)).state, 'failed');
+  const result = await run({ command }, ctx);
+  assert.match(result, /working folder .* does not exist/);
+  assert.equal(ctx.state.jobs.size, 0, 'nothing was launched');
 });
 
 test('tool modules can be imported by an unrelated worker without launching a job', async t => {

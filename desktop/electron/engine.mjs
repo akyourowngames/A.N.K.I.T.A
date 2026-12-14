@@ -1481,7 +1481,9 @@ ${startupProfile.firstUseReport()}`; }
     const agent = this.agentFor(id);
     // Full access is granted to this desktop chat; a phone or channel message
     // must not silently run with it turned on.
-    const previousMode = agent.config.permissionMode;
+    // Test doubles and host stubs may predate the permission-mode config; the
+    // downgrade only matters when a real agent carries one.
+    const previousMode = agent.config?.permissionMode;
     if (!['desktop', 'island'].includes(surface) && previousMode === 'full') {
       agent.config.permissionMode = 'auto';
       if (agent.toolContext) agent.toolContext.permissionMode = 'auto';
@@ -1555,7 +1557,7 @@ ${startupProfile.firstUseReport()}`; }
       if (!agent.cancelled?.()) this.emit({ type: 'error', threadId: id, message: this.secretHistory.clean(err.message || String(err)) });
       throw err;
     }).finally(() => {
-      if (agent.config.permissionMode !== previousMode) {
+      if (agent.config && agent.config.permissionMode !== previousMode) {
         agent.config.permissionMode = previousMode;
         if (agent.toolContext) agent.toolContext.permissionMode = previousMode;
       }

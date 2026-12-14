@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -65,7 +66,9 @@ export async function run(args, ctx = {}) {
     }
   }
   catch (err) { return `Error: failed to spawn: ${err.message}`; }
-  const spillPath = path.join(os.tmpdir(), 'ankita-jobs', `${process.pid}-${id}.log`);
+  // Job ids restart with every context, so the random part keeps the spill name
+  // unique per job and immune to leftovers from a crashed earlier run.
+  const spillPath = path.join(os.tmpdir(), 'ankita-jobs', `${process.pid}-${id}-${randomUUID().slice(0, 8)}.log`);
   const job = { id, command: args.command, cwd, child, out: new JobOutput(clamp(args.max_output_bytes, 65536, 1024, 4 * 1024 * 1024), { spillPath }),
     startedAt: Date.now(), done: false, stopped: false, code: null, readOffset: 0, background: !!args.background, callId: ctx.callId ?? null };
   jobs.set(id, job);
