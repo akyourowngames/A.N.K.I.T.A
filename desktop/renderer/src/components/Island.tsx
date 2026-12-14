@@ -357,6 +357,7 @@ export function Island() {
           ? <CallReasonCard reason={reasons[0]} onDone={refreshReasons} />
           : proposals[0] ? <CallRuleProposalCard rule={proposals[0]} onDone={refreshReasons} /> : null)}
         {activeView === 'overview' && <Overview activities={activities} selectedId={focusId} onFocus={id => { setFocusId(id); chat.selectTeammate(id); }}
+          onAskWindow={() => void window.ankita.invoke('askWindow')}
           onCaptureDrag={(event, id) => { setFocusId(id); chat.selectTeammate(id); if (capture.start(event, id)) pose('grab'); }}
           onCaptureEnd={event => { capture.end(event); reset(); }}
           onAsk={id => { if (id) chat.selectTeammate(id); navigate('prompt'); }} onStop={stopActivity} />}

@@ -85,6 +85,16 @@ function innerIslandSizeFor(view, approvalCount) {
   return { width: ISLAND_PETIT_WIDTH, height: ISLAND_PETIT_HEIGHT };
 }
 
+/**
+ * Which point names the display the island should appear on. While the main
+ * window is on screen, the island belongs near it; once the window is hidden or
+ * minimized, the user is wherever the pointer is — that is the display they are
+ * looking at, including an external monitor.
+ */
+export function islandLookupPoint({ mainVisible, windowPoint, cursorPoint }) {
+  return mainVisible && windowPoint ? windowPoint : cursorPoint;
+}
+
 /** Top edge for an island view: tucked views hang above the screen edge. */
 export function islandYFor(view, areaY) {
   if (view === ISLAND_VIEW_TUCKED) return Math.round(areaY - (ISLAND_PETIT_HEIGHT - ISLAND_PEEK_PX));

@@ -12,6 +12,14 @@ import {
 import * as islandGeometry from '../../desktop/electron/island.mjs';
 import { ApprovalRegistry } from '../../desktop/electron/approvals.mjs';
 
+test('the island follows the pointer once the main window is hidden', () => {
+  const cursorPoint = { x: 2500, y: 40 }; // A second monitor sitting to the right.
+  const windowPoint = { x: 100, y: 100 };
+  assert.deepEqual(islandGeometry.islandLookupPoint({ mainVisible: false, windowPoint, cursorPoint }), cursorPoint, 'hidden main window: the active display is where the user points');
+  assert.deepEqual(islandGeometry.islandLookupPoint({ mainVisible: true, windowPoint, cursorPoint }), windowPoint, 'visible main window: the island stays near it');
+  assert.deepEqual(islandGeometry.islandLookupPoint({ mainVisible: false, windowPoint: null, cursorPoint }), cursorPoint);
+});
+
 test('wide home cards fit narrow displays even when their saved center is off-screen', () => {
   assert.equal(typeof islandGeometry.islandFittedBounds, 'function');
   const bounds = islandGeometry.islandFittedBounds({ x: 100, y: 40, width: 400, height: 300 }, { width: 640, height: 420 }, 1200);

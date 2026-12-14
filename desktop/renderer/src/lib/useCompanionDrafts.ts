@@ -9,6 +9,23 @@ export function appendCompanionDraft(surface: 'main' | 'island', threadId: strin
   if (!threadId || !text.trim()) return;
   stores[surface].update(threadId, draft => ({ ...draft, text: draft.text.trim() ? `${draft.text}\n\n${text}` : text }));
 }
+
+type IncomingAttachment = { name: string; image: boolean; data: string; preview?: string; kind?: 'document'; images?: string[] };
+
+/** Attach files the app produced (a captured window, OCR text) to a draft. */
+export function attachCompanionFiles(surface: 'main' | 'island', threadId: string, attachments: IncomingAttachment[]) {
+  if (!threadId) return;
+  for (const attachment of attachments) stores[surface].capture({ id: crypto.randomUUID(), threadId, attachment });
+}
+
+/** Attach OCR text as a readable document beside the screenshot. */
+export function attachCompanionText(surface: 'main' | 'island', threadId: string, name: string, text: string) {
+  if (!threadId || !text.trim()) return;
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  attachCompanionFiles(surface, threadId, [{ name, image: false, data: btoa(binary), kind: 'document' }]);
+}
 export function useCompanionDrafts(surface: 'main' | 'island', onCapture?: (item: CompanionCaptureItem) => void) {
   const store = stores[surface];
   const drafts = useSyncExternalStore(store.subscribe, store.getSnapshot);

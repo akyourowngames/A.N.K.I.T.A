@@ -15,7 +15,8 @@ import { OnboardingDialog } from './components/OnboardingDialog';
 import { PluginsPage } from './components/PluginsPage';
 import { ProjectsPage } from './components/ProjectsPage';
 import { TodayPage } from './components/TodayPage';
-import { appendCompanionDraft } from './lib/useCompanionDrafts';
+import { appendCompanionDraft, attachCompanionFiles, attachCompanionText } from './lib/useCompanionDrafts';
+import { ocrImages } from './lib/ocr';
 import { WorkspacePanel } from './components/WorkspacePanel';
 import { SubagentPanel } from './components/SubagentPanel';
 import { activityFromReceipt } from '../../shared/subagent-state.mjs';
@@ -28,6 +29,8 @@ import { Icon } from './components/Icons';
 import { NoticeCard } from './components/NoticeCard';
 import { describeErrorNotice } from '../../shared/error-notices.mjs';
 import { IPC_CONTRACT, checkCompat } from '../../shared/version.mjs';
+import { invalidateForEvent } from './lib/cache-keys';
+import { handleEngineSound } from './lib/tool-sounds';
 import { RoutineSheet } from './components/RoutineSheet';
 import { JobsPanel } from './components/JobsPanel';
 import { PaletteModal } from './components/PaletteModal';
@@ -139,9 +142,20 @@ export default function App() {
   useEffect(() => {
     if (!window.ankita) { dispatch({ type: 'event', event: { type: 'error', threadId: null, message: 'Open Ankita with npm run desktop:dev or npm run desktop:start.' } }); return; }
     const unsubscribe = window.ankita.onEvent(event => {
+      invalidateForEvent(event.type);
+      handleEngineSound(event);
       if (event.type === 'voice-focus' && event.threadId) { dispatch({ type: 'select', id: event.threadId }); setView('chat'); setVoiceOpen(true); if (event.settings) setSettingsTab('voice'); }
       dispatch({ type: 'event', event });
       if (event.type === 'companion-capture-ready' && event.capture.surface === 'main') { dispatch({ type: 'select', id: event.capture.threadId }); setView('chat'); }
+      if (event.type === 'window-ask') {
+        const id = selectedIdRef.current;
+        if (id) {
+          attachCompanionFiles('main', id, [event.attachment]);
+          appendCompanionDraft('main', id, event.question);
+          dispatch({ type: 'select', id }); setView('chat');
+          void ocrImages([event.attachment.data]).then(text => { if (text) attachCompanionText('main', id, 'window-text.txt', text); });
+        }
+      }
       if (event.type === 'settings-updated') setPreferences(event.preferences);
       if (event.type === 'phone-pairing-request') setSettingsTab('phone');
       if (event.type === 'secret-notice') setSecretNotice(event.message);
@@ -201,6 +215,7 @@ export default function App() {
       else if (command === 'settings') setSettingsTab('model');
       else if (command === 'about') setSettingsTab('about');
       else if (command === 'toggle-sidebar') setSidebarOpen(open => !open);
+      else if (command === 'ask-window') void window.ankita.invoke('askWindow');
       else if (command === 'find') {
         if (!dialog && !settingsTab && !confirm && !state.approvals.length) setPaletteOpen(true);
       }

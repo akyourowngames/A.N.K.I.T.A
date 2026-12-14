@@ -13,6 +13,7 @@ export function menuTemplate({ isMac, isDev, send, openConfigFolder, openDataFol
     submenu: [
       command('New teammate', 'CmdOrCtrl+N', 'new-teammate'),
       command('Command palette', 'CmdOrCtrl+K', 'find'),
+      command('Ask about a window', 'CmdOrCtrl+Shift+A', 'ask-window'),
       command('Settings', 'CmdOrCtrl+,', 'settings'),
       { type: 'separator' },
       isMac ? { role: 'close' } : { role: 'quit' },

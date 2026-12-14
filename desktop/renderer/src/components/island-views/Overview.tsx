@@ -9,9 +9,9 @@ export type ActivityItem = {
 };
 const MAX_VISIBLE_TEAMMATES = 4; // Agents; a two-by-two panel stays bounded regardless of saved jobs or name lengths.
 const FACE_VARIANTS = ['round', 'peek', 'sleepy', 'bright']; // Four mascot expressions distinguish the visible teammate avatars.
-export function Overview({ activities, selectedId, onFocus, onAsk, onStop, onCaptureDrag, onCaptureEnd }: {
+export function Overview({ activities, selectedId, onFocus, onAsk, onStop, onAskWindow, onCaptureDrag, onCaptureEnd }: {
   activities: ActivityItem[]; selectedId: string | null; onFocus: (id: string) => void;
-  onAsk: (id?: string) => void; onStop: (item: ActivityItem) => void;
+  onAsk: (id?: string) => void; onStop: (item: ActivityItem) => void; onAskWindow?: () => void;
   onCaptureDrag?: (event: React.DragEvent, id: string) => void; onCaptureEnd?: (event: React.DragEvent) => void;
 }) {
   const focus = activities.find(item => item.id === selectedId) || activities.find(item => item.running) || activities[0];
@@ -29,6 +29,7 @@ export function Overview({ activities, selectedId, onFocus, onAsk, onStop, onCap
         <div className="island-activity-actions">
           {focus.threadId && <button className="island-text-button" onClick={() => onAsk(focus.threadId)}>Open conversation</button>}
           {focus.running && <button className="island-text-button" onClick={() => onStop(focus)}>Stop</button>}
+          {onAskWindow && <button className="island-text-button" onClick={onAskWindow}>Ask this screen</button>}
         </div>
       </> : <div className="island-quiet">Create a teammate in Ankita to get started.</div>}
     </Card>

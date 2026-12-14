@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:" />
+<title>Ask about a window</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { cursor: none; font: 12px -apple-system, "Segoe UI Variable Text", system-ui, sans-serif; }
+  .tint { position: fixed; inset: 0; background: rgba(10, 12, 16, .18); }
+  #dot { position: fixed; left: -14px; top: -14px; width: 28px; height: 28px; opacity: 0; pointer-events: none; transition: opacity .12s; }
+  #dot::before { content: ''; position: absolute; inset: 0; border: 2px solid #8baeff; border-radius: 50%; background: rgba(139, 174, 255, .12); }
+  #dot::after { content: ''; position: absolute; left: 12px; top: 12px; width: 4px; height: 4px; border-radius: 50%; background: #f2f4f8; }
+  .hint { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); padding: 8px 14px; border: 1px solid rgba(215, 224, 240, .14); border-radius: 999px; background: rgba(23, 25, 30, .92); color: #b8bfca; white-space: nowrap; }
+  body.picked .hint { opacity: 0; }
+</style>
+</head>
+<body>
+<div class="tint"></div>
+<div id="dot"></div>
+<div class="hint">Click a window to ask about it · Esc to cancel</div>
+<script type="module" src="/src/overlay.ts"></script>
+</body>
+</html>

@@ -15,6 +15,7 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL('./renderer/index.html', import.meta.url)),
         island: fileURLToPath(new URL('./renderer/island.html', import.meta.url)),
+        overlay: fileURLToPath(new URL('./renderer/overlay.html', import.meta.url)),
       },
     },
   },

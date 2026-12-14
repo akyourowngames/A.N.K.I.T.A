@@ -187,7 +187,10 @@ export class AssistantTaskStore {
       const step = task.steps.find(item => item.callId === call.id && item.attempt === task.attempt);
       if (!step) throw new Error('Missing assistant action checkpoint.');
       const text = textResult(this.transform(result)), error = result?.isError === true;
-      step.phase = step.phase !== 'started' ? 'not_run' : error && step.mutation ? 'uncertain' : 'settled';
+      // A tool that returned a declared error has a known outcome: record it as
+      // settled. Only steps still running when a turn is interrupted are
+      // genuinely uncertain (see finish()).
+      step.phase = step.phase !== 'started' ? 'not_run' : 'settled';
       step.result = capOutput(text, MAX_RESULT_BYTES); step.resultTruncated = Buffer.byteLength(text) > MAX_RESULT_BYTES;
       step.isError = error; step.settledAt = this.now();
     });
@@ -207,7 +210,7 @@ export class AssistantTaskStore {
         else if (step.phase === 'started') step.phase = step.mutation ? 'uncertain' : 'not_run';
       }
       const unfinished = task.steps.some(step => step.phase === 'uncertain' ||
-        (step.mutation && step.phase === 'not_run' && step.isError && !task.steps.some(done =>
+        (step.mutation && (step.phase === 'not_run' || step.phase === 'settled') && step.isError && !task.steps.some(done =>
           done.argumentsHash === step.argumentsHash && done.phase === 'settled' && !done.isError))) ||
         task.checklist.some(item => item.status !== 'completed');
       task.status = status === 'completed' && unfinished ? 'needs_review' : status;

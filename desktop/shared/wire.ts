@@ -136,7 +136,7 @@ export type SubagentEvent = (
   | { type: 'subagent-end'; threadId: string; turnId?: string | null; subagentId: string; parentCallId: string | null; subagentType?: string; description?: string; status: string; summary?: string; usage?: SubagentUsage | null; durationMs?: number; transcript?: string | null; toolsUsed?: string[]; depth?: number }
 );
 
-export type MenuCommand = 'new-teammate' | 'find' | 'toggle-sidebar' | 'settings' | 'about';
+export type MenuCommand = 'new-teammate' | 'find' | 'toggle-sidebar' | 'settings' | 'about' | 'ask-window';
 
 export type IslandAction = 'show-main' | 'tuck' | 'petit' | 'home' | 'home-expanded' | 'home-chat' | 'home-call' | 'focus-on' | 'focus-off';
 
@@ -165,6 +165,7 @@ export type EngineEvent = (
   | { type: 'voice-state'; state: VoiceState }
   | { type: 'voice-focus'; threadId: string | null; settings?: boolean }
   | { type: 'companion-capture-ready'; capture: CompanionCaptureItem }
+  | { type: 'window-ask'; attachment: { name: string; image: boolean; data: string; preview?: string }; question: string; title?: string }
   | { type: 'secret-notice'; message: string }
   | { type: 'schedule-changed'; jobs: Routine[] }
   | { type: 'routine-draft'; threadId: string; routineId: string }

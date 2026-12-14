@@ -12,7 +12,9 @@ export type SoundCue =
   | 'peek' | 'open' | 'close' | 'hover' | 'blip' | 'slap' | 'annoyed' | 'dizzy' | 'greet'
   | 'work' | 'finish' | 'error' | 'approval' | 'question' | 'approve' | 'gulp' | 'tick'
   | 'send' | 'love' | 'pop' | 'proud' | 'wink' | 'yawn' | 'attach' | 'think' | 'search'
-  | 'rate' | 'sleep';
+  | 'rate' | 'sleep'
+  // Work cues for the main window: hear what the agent is doing while it works.
+  | 'type' | 'page' | 'save';
 
 const MASTER_VOLUME = 0.12; // Coucou's default player volume.
 export const SOUND_VOLUME_MAX = 0.2; // Unitless gain; limit synthesized cues to a quiet companion.
@@ -121,6 +123,40 @@ function arpeggio(freqs: number[], type: OscillatorType, noteDur: number, step: 
   freqs.forEach((freq, i) => tone({ type, from: freq, dur: noteDur, at: i * step }));
 }
 
+type NoiseOpts = {
+  dur: number;
+  at?: number;
+  vol?: number;
+  freq?: number;
+  q?: number;
+};
+
+/** Short filtered noise burst: paper, keys and other non-tonal textures. */
+function noise(opts: NoiseOpts): void {
+  const c = audio();
+  if (!c || !master) return;
+  const t0 = c.currentTime + (opts.at ?? 0);
+  const frames = Math.max(1, Math.floor(c.sampleRate * opts.dur));
+  const buffer = c.createBuffer(1, frames, c.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < frames; i++) data[i] = Math.random() * 2 - 1;
+  const source = c.createBufferSource();
+  source.buffer = buffer;
+  const filter = c.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = opts.freq ?? 1800;
+  filter.Q.value = opts.q ?? 0.8;
+  const gain = c.createGain();
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(opts.vol ?? 0.3, t0 + 0.015);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + opts.dur);
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(master);
+  source.start(t0);
+  source.stop(t0 + opts.dur + 0.02);
+}
+
 const RECIPES: Record<SoundCue, () => void> = {
   peek: () => tone({ type: 'sine', from: 520, to: 700, dur: 0.08 }),
   open: () => tone({ type: 'sine', from: 440, to: 660, dur: 0.09 }),
@@ -165,6 +201,19 @@ const RECIPES: Record<SoundCue, () => void> = {
   attach: () => tone({ type: 'triangle', from: 500, to: 700, dur: 0.08 }),
   rate: () => tone({ type: 'sawtooth', from: 300, to: 150, dur: 0.25, vol: 0.4 }),
   sleep: () => tone({ type: 'sine', from: 400, to: 200, dur: 0.5, vol: 0.4 }),
+  // Work cues stay quiet: a soft key click, a page turn, a file-save tick.
+  type: () => {
+    noise({ dur: 0.02, vol: 0.2, freq: 2600, q: 1.2 });
+    tone({ type: 'square', from: 2000, dur: 0.012, vol: 0.1 });
+  },
+  page: () => {
+    noise({ dur: 0.16, vol: 0.28, freq: 1200, q: 0.6 });
+    noise({ dur: 0.12, vol: 0.18, freq: 2400, q: 0.8, at: 0.05 });
+  },
+  save: () => {
+    tone({ type: 'square', from: 1400, dur: 0.02, vol: 0.16 });
+    tone({ type: 'square', from: 1800, dur: 0.018, vol: 0.12, at: 0.06 });
+  },
 };
 
 export function playSound(cue: SoundCue): void {

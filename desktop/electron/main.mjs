@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { DesktopEngine } from './engine.mjs';
 import { windowChrome } from './window-chrome.mjs';
 import { loadWindowState, saveWindowState, visibleBounds } from './window-state.mjs';
-import { islandBounds, islandFittedBounds, islandCoord, islandSizeFor, islandYFor, ISLAND_VIEW_PETIT, ISLAND_VIEW_TUCKED } from './island.mjs';
+import { islandBounds, islandFittedBounds, islandCoord, islandSizeFor, islandLookupPoint, islandYFor, ISLAND_PEEK_PX, ISLAND_VIEW_PETIT, ISLAND_VIEW_TUCKED } from './island.mjs';
 import { menuTemplate } from './menu.mjs';
 import { setupUpdater } from './updater.mjs';
 import { maybeSendHeartbeat } from './heartbeat.mjs';
@@ -39,6 +39,7 @@ import { runVoiceAction } from './voice-actions.mjs';
 import { ASSISTANT_ACTIONS } from '../shared/assistant.mjs';
 import { runAssistantAction } from './assistant-actions.mjs';
 import { assertOwnSender } from './ipc-guard.mjs';
+import { captureWindowAtPoint, createAskOverlay, delay, OVERLAY_SETTLE_MS } from './ask-window.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const APP_NAME = 'Ankita';
@@ -56,6 +57,7 @@ const windowStateFile = () => path.join(app.getPath('userData'), 'window-state.j
 
 let window = null;
 let island = null;
+let askOverlay = null;
 let islandAnchorCX = null;
 let islandSurface = ISLAND_VIEW_TUCKED;
 let engine = null;
@@ -114,17 +116,26 @@ function hideToTray() {
 // The companion island stands in for the main window while it is not visible:
 // minimized or hidden to the tray. It never takes focus. It opens as a small
 // petit tab and springs into the full home card when clicked.
-function islandArea() {
-  return window && !window.isDestroyed()
-    ? screen.getDisplayNearestPoint({ x: window.getBounds().x, y: window.getBounds().y }).workArea
-    : screen.getPrimaryDisplay().workArea;
+function islandDisplay() {
+  // While the window is visible the island follows it; once hidden or
+  // minimized, follow the pointer so an external monitor gets the island too.
+  const mainVisible = Boolean(window && !window.isDestroyed() && window.isVisible() && !window.isMinimized());
+  const point = islandLookupPoint({
+    mainVisible,
+    windowPoint: mainVisible ? { x: window.getBounds().x, y: window.getBounds().y } : null,
+    cursorPoint: screen.getCursorScreenPoint(),
+  });
+  return screen.getDisplayNearestPoint(point);
 }
+function islandArea() { return islandDisplay().workArea; }
+let islandDisplayId = null;
 function islandPosition(width) {
   return islandBounds(islandArea(), width);
 }
 function createIsland() {
   const size = islandSizeFor(ISLAND_VIEW_PETIT, 0);
   const at = islandPosition(size.width);
+  islandDisplayId = islandDisplay().id;
   island = new BrowserWindow({
     width: size.width, height: size.height, x: at.x, y: at.y,
     transparent: true, frame: false, resizable: false,
@@ -156,24 +167,44 @@ function createIsland() {
 }
 function showIsland() {
   if (quitting) return;
+  // A transparent island moved across displays can lose its paint surface
+  // (Windows/Chromium cross-DPI bug). Recreate it on the destination display
+  // instead of moving a stale surface there.
+  const display = islandDisplay();
+  if (island && !island.isDestroyed() && islandDisplayId !== display.id) { island.destroy(); island = null; }
   // Reuse the single renderer so hiding/restoring the desktop cannot erase a draft or live turn.
   if (!island || island.isDestroyed()) createIsland();
   if (!island || island.isDestroyed()) return;
   const requested = islandSizeFor(islandSurface, 0);
-  const fitted = islandFittedBounds(islandArea(), requested, null, islandSurface);
+  const fitted = islandFittedBounds(display.workArea, requested, null, islandSurface);
   const size = { width: fitted.width, height: fitted.height };
   const at = fitted;
   // Reveal at the saved surface size; a new renderer starts as Coucou's wake strip.
   const tuckedY = fitted.y;
+  island.setAlwaysOnTop(true, 'screen-saver');
   island.setPosition(at.x, tuckedY - 18);
   island.setSize(size.width, size.height);
   island.showInactive();
+  island.moveTop();
+  // If the transparent surface still refused to paint at the destination,
+  // watchdog it into a fully visible tab on that display.
+  setTimeout(() => {
+    if (!island || island.isDestroyed() || !island.isVisible() || islandDisplayId !== display.id) return;
+    const area = display.workArea;
+    const bounds = island.getBounds();
+    const visible = Math.min(bounds.y + bounds.height, area.y + area.height) - Math.max(bounds.y, area.y);
+    if (visible < ISLAND_PEEK_PX) {
+      const safe = islandBounds(area, bounds.width);
+      island.setBounds({ x: safe.x, y: safe.y, width: bounds.width, height: bounds.height });
+      logIslandGeometry('watchdog-visible', { x: safe.x, y: safe.y, width: bounds.width, height: bounds.height });
+    }
+  }, ISLAND_SLIDE_MS + 140);
   logIslandGeometry('show', { x: at.x, y: tuckedY, width: size.width, height: size.height });
   try {
-    const scale = screen.getPrimaryDisplay().scaleFactor || 1;
+    const display = screen.getDisplayNearestPoint({ x: at.x, y: at.y });
     fs.appendFileSync(
       path.join(app.getPath('userData'), 'island-geometry.log'),
-      `${new Date().toISOString()} env electron=${process.versions.electron} scale=${scale}\n`,
+      `${new Date().toISOString()} env electron=${process.versions.electron} scale=${display.scaleFactor || 1} display=${display.id}\n`,
     );
   } catch {
     // Diagnostics only.
@@ -534,6 +565,9 @@ ipcMain.handle('engine:invoke', async (event, action, payload) => {
   // Both of our own windows may call: the main window and the island.
   // Anything else (a popup, a second frame) is rejected.
   const { fromIsland } = assertOwnSender(event, { main: window, island });
+  // Mascot picker: the transparent overlay captures one window and hands the
+  // screenshot to the main window as a chat draft.
+  if (action === 'askWindow') { startAskWindow(); return { started: true }; }
   const current = requiredEngine();
   if (action === 'initialize') {
     const started = performance.now();
@@ -854,6 +888,34 @@ ipcMain.handle('island:action', (event, action, options) => {
   return true;
 });
 
+function startAskWindow() {
+  if (askOverlay && !askOverlay.isDestroyed()) { askOverlay.focus(); return; }
+  askOverlay = createAskOverlay({ devUrl: isDev ? process.env.ANKITA_DESKTOP_DEV_URL : null });
+  askOverlay.on('closed', () => { askOverlay = null; });
+}
+
+ipcMain.handle('ask-window:pick', async (event, point) => {
+  if (!askOverlay || event.sender !== askOverlay.webContents) return { ok: false };
+  const overlay = askOverlay;
+  askOverlay = null;
+  try {
+    overlay.hide();
+    await delay(OVERLAY_SETTLE_MS);
+    const result = await captureWindowAtPoint({ x: Number(point?.x) || 0, y: Number(point?.y) || 0 });
+    if (result && window) {
+      showWindow();
+      window.webContents.send('engine:event', { type: 'window-ask', ...result });
+    }
+    return { ok: Boolean(result) };
+  } catch { return { ok: false }; }
+  finally { if (!overlay.isDestroyed()) overlay.close(); }
+});
+
+ipcMain.handle('ask-window:cancel', event => {
+  if (askOverlay && event.sender === askOverlay.webContents) askOverlay.close();
+  return { ok: true };
+});
+
 ipcMain.handle('open-external', (event, value) => {
   assertOwnSender(event, { main: window, island });
   return openExternal(value);
@@ -914,6 +976,20 @@ if (!gotLock) {
   app.whenReady().then(() => {
     installMenu();
     createWindow();
+    // A monitor being plugged in, removed or rescaled can leave the island
+    // painted on a dead display or outside the new layout; re-show it on the
+    // display the user is looking at.
+    const refreshIslandForDisplays = () => {
+      if (island && !island.isDestroyed() && island.isVisible()) { island.hide(); showIsland(); }
+      if (window && !window.isDestroyed()) {
+        const safe = visibleBounds(window.getBounds(), screen.getAllDisplays());
+        if (safe.x === undefined) {
+          const primary = screen.getPrimaryDisplay().workArea;
+          window.setPosition(primary.x + 40, primary.y + 40);
+        }
+      }
+    };
+    for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, refreshIslandForDisplays);
     powerMonitor.on('lock-screen', () => { if (engine?.scheduler) engine.scheduler.foregroundAvailable = false; callPresence?.setLocked(true); });
     powerMonitor.on('unlock-screen', () => { if (engine?.scheduler) engine.scheduler.foregroundAvailable = true; callPresence?.setLocked(false); });
     app.on('activate', () => {

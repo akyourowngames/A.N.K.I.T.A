@@ -15,7 +15,7 @@ export function permissionDecision(ctx, tool, args = {}) {
   if (mode !== 'auto') return 'ask';
   if (DESTRUCTIVE_TOOLS.has(tool)) return 'ask';
   if (WORKSPACE_WRITE_TOOLS.has(tool)) return 'allow';
-  if (tool === 'run_command') return commandEscapesWorkspace(args?.command, ctx.workspacePath) ? 'ask' : 'allow';
+  if (tool === 'run_command') return commandEscapesWorkspace(args?.command, ctx.workspacePath || ctx.cwd) ? 'ask' : 'allow';
   if (tool === 'git') return 'allow';
   return 'ask'; // browser, phone, computer, MCP and unknown tools
 }

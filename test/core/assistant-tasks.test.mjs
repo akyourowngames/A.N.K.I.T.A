@@ -100,7 +100,8 @@ test('failed or unsettled effects cannot make an assistant task look completed',
   store.settled(task.id, call('failure'), { content: [{ type: 'text', text: 'Error: network timeout' }], isError: true });
   store.finish(task.id, { reply: 'Everything is done!', status: 'completed' });
   assert.equal(store.get(task.id).status, 'needs_review');
-  assert.throws(() => store.guard(task.id, call('again'), { mutation: true }), /uncertain|check/i);
+  // A declared failure is a known outcome: it never blocks the next attempt.
+  assert.doesNotThrow(() => store.guard(task.id, call('again'), { mutation: true }));
 });
 
 test('a deliberate repeated action in the same uninterrupted attempt is not confused with recovery replay', async t => {
