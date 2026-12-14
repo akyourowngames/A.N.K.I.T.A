@@ -44,7 +44,10 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # Node 24 is what the full suite is developed and verified on; the
+          # pinned 22 runner cancelled async tests when a pending promise's
+          # only handle was an unref'd timer (and hung launcher-backed files).
+          node-version: 24
           cache: npm
       - run: npm ci
       # Native browser regressions must execute on a clean runner, using the

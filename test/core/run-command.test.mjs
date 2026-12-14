@@ -20,5 +20,9 @@ test('a command starts in the explicitly selected folder', async t => {
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const result = await run({ command: printFolder, yield_ms: 10000 }, context(directory));
   assert.match(result, /^exit code: 0/m);
-  assert.ok(result.toLowerCase().includes(fs.realpathSync(directory).toLowerCase()), 'the reported folder is the selected one');
+  const reported = result.split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1) || '';
+  const expected = fs.realpathSync(directory);
+  const same = reported.toLowerCase().includes(expected.toLowerCase()) ||
+    path.resolve(reported).toLowerCase() === expected.toLowerCase();
+  assert.ok(same, `the reported folder is the selected one (reported ${JSON.stringify(reported)}, expected ${JSON.stringify(expected)})`);
 });
