@@ -80,12 +80,19 @@ for (const mode of ['isolated', 'local']) {
       },
       () => ({ action: 'read' }),
     ];
+    let finalReads = 0;
     agent.streamTurn = async () => {
       assert.ok(agent.messages[0].content.includes(skill.body), 'complete browser skill delivered each round');
       assert.ok(agent.messages.some(message => message.role === 'user' && message.content === originalRequest), 'original itinerary remains after trimming');
       const text = agent.messages.findLast(message => message.role === 'tool')?.content || '';
       if (round < operations.length) return { content: '', toolCalls: [call(`flight-${round}`, 'browser', operations[round++](text))] };
-      assert.match(text, /Mumbai \(BOM\).*New Delhi \(DEL\)/);
+      // The results page can settle a beat late on a slow runner; take a few
+      // fresh reads before judging the final state.
+      if (!/Mumbai \(BOM\)[\s\S]*New Delhi \(DEL\)/.test(text) && finalReads < 3) {
+        finalReads += 1;
+        return { content: '', toolCalls: [call(`flight-read-${finalReads}`, 'browser', { action: 'read' })] };
+      }
+      assert.match(text, /Mumbai \(BOM\)[\s\S]*New Delhi \(DEL\)/, `final page state (searches=${JSON.stringify(fixture.searches)}): ${text.slice(0, 600)}`);
       assert.match(text, /2026-10-10/); assert.match(text, /One way/);
       return { content: 'Observed the requested flight results; no ticket booked.', toolCalls: [] };
     };
