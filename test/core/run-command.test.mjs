@@ -21,8 +21,9 @@ test('a command starts in the explicitly selected folder', async t => {
   const result = await run({ command: printFolder, yield_ms: 10000 }, context(directory));
   assert.match(result, /^exit code: 0/m);
   const reported = result.split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1) || '';
-  const expected = fs.realpathSync(directory);
-  const same = reported.toLowerCase().includes(expected.toLowerCase()) ||
-    path.resolve(reported).toLowerCase() === expected.toLowerCase();
-  assert.ok(same, `the reported folder is the selected one (reported ${JSON.stringify(reported)}, expected ${JSON.stringify(expected)})`);
+  // Compare file identity, not spelling: on CI os.tmpdir() yields an 8.3 short
+  // name (RUNNER~1) while PowerShell reports the long form of the same folder.
+  const asIdentity = p => { try { const s = fs.statSync(p, { bigint: true }); return `${s.dev}:${s.ino}`; } catch { return null; } };
+  const reportedId = asIdentity(reported), expectedId = asIdentity(directory);
+  assert.ok(reportedId && reportedId === expectedId, `the reported folder is the selected one (reported ${JSON.stringify(reported)}, expected ${JSON.stringify(directory)})`);
 });
