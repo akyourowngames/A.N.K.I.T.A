@@ -13,6 +13,7 @@ import { JobApprovalCard } from './JobCard';
 import { CompanionStatus } from './CompanionStatus';
 import { BrowserHelperSetup } from './BrowserHelperSetup';
 import { TeammateAvatar } from './TeammateAvatar';
+import { ThreadSkeleton } from './Skeleton';
 import { jobNeedsAttention, jobStatusSummary } from '../lib/jobs';
 import { COMPOSE_EVENT } from '../../../shared/desktop-layout.mjs';
 import { CHATGPT_BROWSER_PROVIDER, chatgptHasPendingReply } from '../../../shared/chatgpt-browser.mjs';
@@ -24,9 +25,10 @@ const STARTERS = [
   { icon: 'chat', label: 'Explore an idea', text: 'Help me explore an idea: ' },
 ]; // User-editable draft starters; none starts a model request.
 
-export function ChatPane({ teammate, messages, running, models, projects, defaultModel, provider, usage, loadedSkills, chrome, sidebarOpen, reviewOpen, browserRun, onToggleSidebar, onToggleReview, onOpenBrowser, onOpenBrowserPlugins, onProject, onOpenProjects, onSend, onStop, onModel, onEdit, onCreate, onClear, onDelete, jobs, onEditJob, onCommand, commandsRevision, subagents, subagentOpen, onToggleSubagent, onOpenSubagent, voicePanel, onVoice, tasks = [], onTaskStop, onChooseFolder, permissionMode = 'auto', onPermission, taskRunning = false }: {
+export function ChatPane({ teammate, messages, running, models, projects, defaultModel, provider, usage, loadedSkills, chrome, sidebarOpen, reviewOpen, browserRun, onToggleSidebar, onToggleReview, onOpenBrowser, onOpenBrowserPlugins, onProject, onOpenProjects, onSend, onStop, onModel, onEdit, onCreate, onClear, onDelete, jobs, onEditJob, onCommand, commandsRevision, subagents, subagentOpen, onToggleSubagent, onOpenSubagent, voicePanel, onVoice, tasks = [], onTaskStop, onChooseFolder, permissionMode = 'auto', onPermission, taskRunning = false, threadLoading = false }: {
   tasks?: BackgroundTask[]; onTaskStop: (taskId: string) => void; onChooseFolder: () => void;
   permissionMode?: PermissionMode; onPermission: (mode: PermissionMode) => void; taskRunning?: boolean;
+  threadLoading?: boolean;
   voicePanel?: ReactNode; onVoice?: () => void;
   jobs: Routine[]; onEditJob: (id?: string) => void;
   teammate: Teammate | null; messages: ChatMessage[]; running: boolean; models: Model[]; defaultModel: string; provider?: string;
@@ -141,7 +143,7 @@ export function ChatPane({ teammate, messages, running, models, projects, defaul
     </div>
     {!teammate.projectId && <div className="workspace-banner" role="status"><Icon name="folder" size={15} /><span>No folder selected. Choose a workspace to enable files, commands and delegation.</span><button type="button" onClick={onChooseFolder}>Choose folder</button></div>}
     <div className="chat-scroll" ref={scroll} onScroll={onScroll} aria-label={`${teammate.name} conversation`}><div className="transcript">
-       {!messages.length && !running && !pendingJobs.length ? <div className="welcome"><TeammateAvatar id={teammate.id} color={teammate.color} className="welcome-face" /><h1>What are we working on?</h1><p>Talk it through with {teammate.name}, or drop a file on their mascot.</p><div className="welcome-prompts">{STARTERS.map(starter => <button key={starter.label} onClick={() => window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { text: starter.text, append: true } }))}><Icon name={starter.icon} size={16} /><span>{starter.label}</span></button>)}</div></div> : <Transcript messages={messages} teammate={teammate} threadId={teammate.id} running={running} lastAssistantId={lastAssistant} onOpenBrowserPlugins={onOpenBrowserPlugins} jobs={jobs} onEditJob={onEditJob} subagents={subagents} onReview={onToggleReview} onOpenSubagent={onOpenSubagent} subagentOpen={subagentOpen} tasks={tasks} />}
+       {threadLoading && !messages.length ? <ThreadSkeleton /> : !messages.length && !running && !pendingJobs.length ? <div className="welcome"><TeammateAvatar id={teammate.id} color={teammate.color} className="welcome-face" /><h1>What are we working on?</h1><p>Talk it through with {teammate.name}, or drop a file on their mascot.</p><div className="welcome-prompts">{STARTERS.map(starter => <button key={starter.label} onClick={() => window.dispatchEvent(new CustomEvent(COMPOSE_EVENT, { detail: { text: starter.text, append: true } }))}><Icon name={starter.icon} size={16} /><span>{starter.label}</span></button>)}</div></div> : <Transcript messages={messages} teammate={teammate} threadId={teammate.id} running={running} lastAssistantId={lastAssistant} onOpenBrowserPlugins={onOpenBrowserPlugins} jobs={jobs} onEditJob={onEditJob} subagents={subagents} onReview={onToggleReview} onOpenSubagent={onOpenSubagent} subagentOpen={subagentOpen} tasks={tasks} />}
       {showThinking && <div className="thinking-row"><TeammateAvatar id={teammate.id} color={teammate.color} className="message-avatar" /><span className="thinking-dots"><i /><i /><i /></span><span>{teammate.name} is thinking</span></div>}
       {browserRun?.mode && browserRun.tabs.length > 0 && <BrowserRunCard view={browserRun} onOpen={onOpenBrowser} />}
       {jobs.filter(job => job.pendingApproval).map(job => <JobApprovalCard key={job.id} job={job} onEdit={onEditJob} />)}

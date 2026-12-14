@@ -124,7 +124,11 @@ test('teach once runs parameterized work through normal approvals and scheduling
   const routine = await dispatcher.runAssistantAction({ engine: h.engine, action: actions.ASSISTANT_ACTIONS.routineSave,
     payload: { ownerId: h.id, sourceTaskId: source.id, name: 'Project note', template: 'Save {{topic}} to {{filename}}.', parameters: [{ name: 'filename', defaultValue: 'routine-note.txt' }] } });
   assert.equal(h.engine.schedule().list().length, 0);
-  agent.autoApprove = false; let approve = false, approvals = 0;
+  // Exercise the approval path itself: ask mode, no session grant.
+  agent.autoApprove = false;
+  if (agent.config) agent.config.permissionMode = 'ask';
+  if (agent.toolContext) agent.toolContext.permissionMode = 'ask';
+  let approve = false, approvals = 0;
   const off = h.engine.onEvent(event => { if (event.type === 'approval-request') { approvals++; h.engine.respondApproval(event.requestId, approve ? 'yes' : 'no'); } }); t.after(off);
   for (const allowed of [false, true]) {
     approve = allowed; round = 0;

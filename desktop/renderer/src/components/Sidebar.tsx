@@ -4,6 +4,7 @@ import { relativeTime } from '../lib/relative-time';
 import { Icon } from './Icons';
 import { WindowControls } from './WindowControls';
 import { TeammateAvatar } from './TeammateAvatar';
+import { SidebarRosterSkeleton } from './Skeleton';
 import { sidebarWidth } from '../../../shared/desktop-layout.mjs';
 import { CHATGPT_BROWSER_PROVIDER, CHATGPT_BROWSER_LABEL, CHATGPT_CURRENT_MODEL_LABEL } from '../../../shared/chatgpt-browser.mjs';
 
@@ -51,7 +52,7 @@ export function Sidebar({ teammates, selectedId, search, onSearch, onSelect, onC
     <div className="roster-heading"><div><strong>Your team</strong><span>{teammates.length} teammates</span></div><button className="icon-button add-teammate" onClick={onCreate} title="New teammate" aria-label="New teammate"><Icon name="plus" size={18} /></button></div>
     <label className="search-box no-drag"><Icon name="search" size={17} /><input placeholder="Find a teammate" value={search} onChange={event => onSearch(event.target.value)} aria-label="Find a teammate" /></label>
     <div className="sidebar-section-title"><span>Conversations</span>{unreadCount > 0 && <em className="unread-pill">{unreadCount} new</em>}</div>
-    <nav className="teammate-list" aria-label="Teammates">
+    {phase === 'starting' && teammates.length === 0 ? <SidebarRosterSkeleton /> : <nav className="teammate-list" aria-label="Teammates">
       {shown.length ? shown.map(teammate => <button key={teammate.id} aria-label={teammate.name} title={teammate.name} aria-current={!todayOpen && !pluginsOpen && !projectsOpen && selectedId === teammate.id ? 'page' : undefined} className={`teammate-row ${!todayOpen && !pluginsOpen && !projectsOpen && selectedId === teammate.id ? 'active' : ''}`} onClick={() => onSelect(teammate.id)}>
         <TeammateAvatar id={teammate.id} color={teammate.color} />
         <span className="teammate-copy">
@@ -60,7 +61,7 @@ export function Sidebar({ teammates, selectedId, search, onSearch, onSelect, onC
         </span>
         {unread[teammate.id] && teammate.id !== selectedId ? <span className="unread-dot" aria-label="Unread reply" /> : null}
       </button>) : <div className="sidebar-empty">No teammates match “{search}”.</div>}
-    </nav>
+    </nav>}
     <div className="sidebar-footer">
       <span className={`status-indicator ${phase === 'ready' ? 'live' : phase === 'error' ? 'error' : phase === 'connecting-tools' ? 'busy' : ''}`} />
       <div><strong>{phase === 'ready' ? 'Ready when you are' : phase === 'connecting-tools' ? 'Connecting tools' : phase === 'error' ? 'Something went wrong' : 'Starting Ankita'}</strong><small>{provider === CHATGPT_BROWSER_PROVIDER ? CHATGPT_BROWSER_LABEL : provider} · {model || (provider === CHATGPT_BROWSER_PROVIDER ? CHATGPT_CURRENT_MODEL_LABEL : 'Choosing a model')}{toolsCount ? ` · ${toolsCount} tool${toolsCount === 1 ? '' : 's'}` : ''}</small></div>

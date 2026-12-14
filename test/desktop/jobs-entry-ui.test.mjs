@@ -25,7 +25,7 @@ const JOB = {
 };
 
 async function chipText(page) {
-  return page.locator('.jobs-header-chip span').innerText();
+  return page.locator('button[aria-label="Scheduled jobs"] span').innerText();
 }
 
 test('scheduled jobs live in the context-bar chip instead of a card above the composer', async t => {
@@ -62,16 +62,16 @@ test('scheduled jobs live in the context-bar chip instead of a card above the co
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}${ROUTE}`);
 
-  await page.waitForFunction(() => document.querySelector('.jobs-header-chip span')?.textContent === 'Schedule');
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Scheduled jobs"] span')?.textContent === 'Schedule');
   assert.equal(await page.locator('.jobs-pill').count(), 0, 'no jobs card sits above the composer');
   assert.equal(await page.locator('.jobs-composer').count(), 0, 'the composer is not wrapped in a jobs strip');
   assert.equal(await page.getByRole('textbox', { name: 'Message Research desk' }).count(), 1);
 
   await page.evaluate(job => window.showJobs([job]), JOB);
-  await page.waitForFunction(() => document.querySelector('.jobs-header-chip span')?.textContent === '1 job · All paused');
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Scheduled jobs"] span')?.textContent === '1 job · All paused');
   assert.equal(await page.locator('.jobs-pill').count(), 0);
-  assert.equal(await page.locator('.jobs-header-chip .jobs-live-dot').count(), 0, 'a paused job needs no live dot');
-  assert.match(await page.locator('.jobs-header-chip').getAttribute('title'), /^Scheduled jobs · 1 job · All paused$/);
+  assert.equal(await page.locator('button[aria-label="Scheduled jobs"] .jobs-live-dot').count(), 0, 'a paused job needs no live dot');
+  assert.match(await page.locator('button[aria-label="Scheduled jobs"]').getAttribute('title'), /^Scheduled jobs · 1 job · All paused$/);
   if (process.env.ANKITA_UI_CAPTURE_DIR) {
     fs.mkdirSync(process.env.ANKITA_UI_CAPTURE_DIR, { recursive: true });
     await page.screenshot({ path: path.join(process.env.ANKITA_UI_CAPTURE_DIR, 'jobs-header-entry.png') });
@@ -81,23 +81,23 @@ test('scheduled jobs live in the context-bar chip instead of a card above the co
   assert.equal(await page.evaluate(() => window.calls.at(-1).id ?? null), null, 'the chip opens the task list');
 
   await page.evaluate(job => window.showJobs([{ ...job, enabled: true, nextRunAt: '2030-01-01T09:00:00.000Z' }]), JOB);
-  await page.waitForFunction(() => /^1 job · Next /.test(document.querySelector('.jobs-header-chip span')?.textContent || ''));
+  await page.waitForFunction(() => /^1 job · Next /.test(document.querySelector('button[aria-label="Scheduled jobs"] span')?.textContent || ''));
   assert.match(await chipText(page), /^1 job · Next /);
 
   await page.evaluate(job => window.showJobs([{ ...job, enabled: true, running: true, step: 2, scope: 'run-scope' }]), JOB);
-  await page.waitForFunction(() => document.querySelector('.jobs-header-chip span')?.textContent === '1 job · Running');
-  assert.equal(await page.locator('.jobs-header-chip.running').count(), 1);
-  assert.equal(await page.locator('.jobs-header-chip .jobs-live-dot').count(), 1, 'a live run keeps a pulsing dot');
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Scheduled jobs"] span')?.textContent === '1 job · Running');
+  assert.equal(await page.locator('button[aria-label="Scheduled jobs"].running').count(), 1);
+  assert.equal(await page.locator('button[aria-label="Scheduled jobs"] .jobs-live-dot').count(), 1, 'a live run keeps a pulsing dot');
 
   await page.evaluate(job => window.showJobs([{ ...job, needsApproval: true }]), JOB);
-  await page.waitForFunction(() => document.querySelector('.jobs-header-chip span')?.textContent === '1 job · Needs attention');
-  assert.equal(await page.locator('.jobs-header-chip.attention').count(), 1);
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Scheduled jobs"] span')?.textContent === '1 job · Needs attention');
+  assert.equal(await page.locator('button[aria-label="Scheduled jobs"].attention').count(), 1);
 
   await page.evaluate(job => window.showJobs([{ ...job, id: 'job-a', needsApproval: true }, { ...job, id: 'job-b', needsApproval: true }]), JOB);
-  await page.waitForFunction(() => document.querySelector('.jobs-header-chip span')?.textContent === '2 jobs · 2 need attention');
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Scheduled jobs"] span')?.textContent === '2 jobs · 2 need attention');
 
   await page.evaluate(() => window.showJobs([]));
-  await page.waitForFunction(() => document.querySelector('.jobs-header-chip span')?.textContent === 'Schedule');
-  assert.equal(await page.locator('.jobs-header-chip .jobs-live-dot').count(), 0);
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Scheduled jobs"] span')?.textContent === 'Schedule');
+  assert.equal(await page.locator('button[aria-label="Scheduled jobs"] .jobs-live-dot').count(), 0);
   assert.deepEqual(errors, []);
 });

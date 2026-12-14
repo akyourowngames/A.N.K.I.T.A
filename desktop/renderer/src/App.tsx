@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { BackgroundTask, BrowserSessionView, ChatMessage, DesktopPreferences, DesktopSettingsResult, MenuCommand, Model, PermissionMode, Project, Teammate, UpdateEvent, Routine } from '../../shared/wire';
 import { reducer, initialState } from './state/store';
 import { Sidebar } from './components/Sidebar';
@@ -10,10 +10,9 @@ import { FullAccessDialog } from './components/FullAccessDialog';
 import { UpdateBanner } from './components/UpdateBanner';
 import { CallBanner } from './components/CallBanner';
 import { VersionMismatchNotice } from './components/VersionMismatchNotice';
-import { SettingsDialog, type SettingsTab } from './components/SettingsDialog';
+import type { SettingsTab } from './components/SettingsDialog';
 import { OnboardingDialog } from './components/OnboardingDialog';
-import { PluginsPage } from './components/PluginsPage';
-import { ProjectsPage } from './components/ProjectsPage';
+import { PluginGridSkeleton, ProjectsSkeleton } from './components/Skeleton';
 import { TodayPage } from './components/TodayPage';
 import { appendCompanionDraft, attachCompanionFiles, attachCompanionText } from './lib/useCompanionDrafts';
 import { ocrImages } from './lib/ocr';
@@ -29,7 +28,8 @@ import { Icon } from './components/Icons';
 import { NoticeCard } from './components/NoticeCard';
 import { describeErrorNotice } from '../../shared/error-notices.mjs';
 import { IPC_CONTRACT, checkCompat } from '../../shared/version.mjs';
-import { invalidateForEvent } from './lib/cache-keys';
+import { CACHE_KEYS, invalidateForEvent } from './lib/cache-keys';
+import { readCache, writeCache } from './lib/resource-cache';
 import { handleEngineSound } from './lib/tool-sounds';
 import { RoutineSheet } from './components/RoutineSheet';
 import { JobsPanel } from './components/JobsPanel';
@@ -38,13 +38,34 @@ import { CAPTURE_UI_EVENTS } from '../../browser-helper/protocol.mjs';
 import { COMPOSE_EVENT, sidebarWidth as normalizeSidebarWidth } from '../../shared/desktop-layout.mjs';
 import { DESKTOP_ACTIONS } from '../../../src/palette/index.mjs';
 import { useVoice } from './components/voice/useVoice';
-import { VoicePanel } from './components/voice/VoicePanel';
+// Secondary surfaces load on first use; Today and chat stay eager so the
+// default view never waits on a chunk.
+const SettingsDialog = lazy(() => import('./components/SettingsDialog').then(module => ({ default: module.SettingsDialog })));
+const PluginsPage = lazy(() => import('./components/PluginsPage').then(module => ({ default: module.PluginsPage })));
+const ProjectsPage = lazy(() => import('./components/ProjectsPage').then(module => ({ default: module.ProjectsPage })));
+const VoicePanel = lazy(() => import('./components/voice/VoicePanel').then(module => ({ default: module.VoicePanel })));
 
 type Bootstrap = { teammates: Teammate[]; models: Model[]; settings: { username: string; provider: string; model: string; tools: string[] }; preferences?: DesktopPreferences; version?: string; contract?: number; chrome: string; jobs: Routine[] };
 type UiState = { selectedId?: string | null; sidebarWidth?: number; sidebarOpen?: boolean };
 
 const UI_KEY = 'ankita.ui';
 const TRANSIENT_NOTICE_MS = 6000; // ms — how long a confirmation notice stays before fading out
+// The last successful bootstrap paints the sidebar before the engine answers.
+const BOOTSTRAP_KEY = 'ankita.bootstrap';
+const BOOTSTRAP_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // old snapshots may miss fields; drop them
+type BootstrapSnapshot = { contract: number; at: number; data: Bootstrap };
+
+function loadBootstrapSnapshot(): Bootstrap | null {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(BOOTSTRAP_KEY) || 'null') as BootstrapSnapshot | null;
+    if (!parsed || parsed.contract !== IPC_CONTRACT || Date.now() - parsed.at > BOOTSTRAP_MAX_AGE_MS) return null;
+    return parsed.data;
+  } catch { return null; }
+}
+
+function saveBootstrapSnapshot(data: Bootstrap) {
+  try { localStorage.setItem(BOOTSTRAP_KEY, JSON.stringify({ contract: IPC_CONTRACT, at: Date.now(), data })); } catch { /* storage disabled */ }
+}
 
 function loadUi(): UiState {
   try { return JSON.parse(localStorage.getItem(UI_KEY) || '{}'); } catch { return {}; }
@@ -84,7 +105,10 @@ export default function App() {
   const endVoice = useCallback(() => { setVoiceOpen(false); void voice.end(); }, [voice.act]);
   const startVoice = () => { if (state.selectedId) { setVoiceOpen(true); void voice.start(state.selectedId); } };
   const [pluginsSection, setPluginsSection] = useState<'apps' | 'skills' | 'mcp'>('apps');
-  const [projects, setProjects] = useState<Project[]>([]);
+  // Seed from the resource cache so a prior visit paints on the first frame.
+  const [projects, setProjects] = useState<Project[]>(() => (readCache(CACHE_KEYS.projects)?.value as Project[]) ?? []);
+  const [projectsLoaded, setProjectsLoaded] = useState(() => Boolean(readCache(CACHE_KEYS.projects)));
+  const [threadLoading, setThreadLoading] = useState<Record<string, boolean>>({});
   const [reviewOpen, setReviewOpen] = useState(false);
   const [subagentFocus, setSubagentFocus] = useState<string | null>(null);
   const [subagentOpen, setSubagentOpen] = useState(false);
@@ -119,8 +143,12 @@ export default function App() {
   const jobSheetRef = useRef<{ id?: string; advanced?: boolean } | null>(null);
   const refreshProjects = useCallback(async () => {
     const request = ++projectsRequest.current;
-    const next = await window.ankita.invoke<Project[]>('listProjects');
-    if (request === projectsRequest.current) setProjects(next);
+    try {
+      const next = await window.ankita.invoke<Project[]>('listProjects');
+      if (request !== projectsRequest.current) return;
+      setProjects(next); setProjectsLoaded(true);
+      writeCache(CACHE_KEYS.projects, next);
+    } catch { /* background refresh: the cached list stays visible */ }
   }, []);
 
   useEffect(() => { saveUi({ sidebarOpen }); }, [sidebarOpen]);
@@ -171,9 +199,16 @@ export default function App() {
         if (event.state.status === 'working' && event.state.mode) { setBrowserOpen(true); setReviewOpen(false); setSubagentOpen(false); }
       }
     });
+    const cachedBootstrap = loadBootstrapSnapshot();
+    if (cachedBootstrap) {
+      dispatch({ type: 'bootstrap-cached', ...cachedBootstrap, selectedId: loadUi().selectedId ?? null });
+      if (cachedBootstrap.preferences) setPreferences(cachedBootstrap.preferences);
+      if (cachedBootstrap.version) setVersion(cachedBootstrap.version);
+    }
     void window.ankita.invoke<Bootstrap>('initialize')
       .then(data => {
         dispatch({ type: 'bootstrap', ...data, selectedId: loadUi().selectedId ?? null });
+        saveBootstrapSnapshot(data);
         if (data.preferences) setPreferences(data.preferences);
         if (data.version) setVersion(data.version);
         // The window knows its own build; the main process just told us its own.
@@ -189,7 +224,11 @@ export default function App() {
     if (!state.selectedId || !window.ankita) return;
     const id = state.selectedId;
     saveUi({ selectedId: id });
-    void window.ankita.invoke<ChatMessage[]>('loadThread', { id }).then(messages => dispatch({ type: 'thread-loaded', id, messages })).catch(err => dispatch({ type: 'event', event: { type: 'error', threadId: id, message: err.message } }));
+    setThreadLoading(current => ({ ...current, [id]: true }));
+    void window.ankita.invoke<ChatMessage[]>('loadThread', { id })
+      .then(messages => dispatch({ type: 'thread-loaded', id, messages }))
+      .catch(err => dispatch({ type: 'event', event: { type: 'error', threadId: id, message: err.message } }))
+      .finally(() => setThreadLoading(current => { if (!current[id]) return current; const next = { ...current }; delete next[id]; return next; }));
     // Results that finished while this teammate was busy are listed in the jobs
     // panel; load them with the thread so a reopen shows waiting work at once.
     void window.ankita.invoke<{ runId: string; routineId: string; name: string; status: string; at: string }[]>('schedulePendingDeliveries', { threadId: id })
@@ -482,10 +521,11 @@ export default function App() {
       onOpenJob={job => { const id = job.deliveryThreadId || job.threadId; if (!id) return; dispatch({ type: 'select', id }); setView('chat'); editJob(job.id); }}
       onAsk={text => { const id = state.selectedId || state.teammates[0]?.id; if (!id) return; appendCompanionDraft('main', id, text); dispatch({ type: 'select', id }); setView('chat'); }}
       onVoice={id => { dispatch({ type: 'select', id }); setView('chat'); setVoiceOpen(true); void voice.start(id); }} />
-      : view === 'plugins' ? <PluginsPage chrome={state.chrome} sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen(open => !open)} onOpenSettings={() => setSettingsTab('providers')} hasComposioKey={preferences.hasComposioKey} toolsRevision={toolsRevision} initialSection={pluginsSection} /> : view === 'projects' ? <ProjectsPage projects={projects} selectedThread={selected} chrome={state.chrome} sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen(open => !open)} onRefresh={refreshProjects} onAssign={assignProject} /> : <ChatPane
+      : view === 'plugins' ? <Suspense fallback={<PluginGridSkeleton label="Loading plugins" />}><PluginsPage chrome={state.chrome} sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen(open => !open)} onOpenSettings={() => setSettingsTab('providers')} hasComposioKey={preferences.hasComposioKey} toolsRevision={toolsRevision} initialSection={pluginsSection} /></Suspense> : view === 'projects' ? <Suspense fallback={<ProjectsSkeleton />}><ProjectsPage projects={projectsLoaded ? projects : null} selectedThread={selected} chrome={state.chrome} sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen(open => !open)} onRefresh={refreshProjects} onAssign={assignProject} /></Suspense> : <ChatPane
       onVoice={voiceOpen ? endVoice : startVoice}
-      voicePanel={voiceOpen ? <VoicePanel voice={voice.state} error={voice.error} busy={voice.busy} onEnd={endVoice} onPause={voice.pause} onResume={voice.resume} onCancel={voice.cancel} onSpeech={voice.speech} onStart={startVoice} onIsland={() => void window.ankita.windowAction('minimize')} onSettings={() => setSettingsTab('voice')} /> : undefined}
+      voicePanel={voiceOpen ? <Suspense fallback={null}><VoicePanel voice={voice.state} error={voice.error} busy={voice.busy} onEnd={endVoice} onPause={voice.pause} onResume={voice.resume} onCancel={voice.cancel} onSpeech={voice.speech} onStart={startVoice} onIsland={() => void window.ankita.windowAction('minimize')} onSettings={() => setSettingsTab('voice')} /></Suspense> : undefined}
       teammate={selected} messages={messages}
+      threadLoading={Boolean(state.selectedId && threadLoading[state.selectedId])}
       jobs={threadJobs} onEditJob={editJob}
       running={Boolean(state.selectedId && state.running[state.selectedId])}
       models={state.models} projects={projects} defaultModel={state.settings?.model || ''} provider={state.settings?.provider}
@@ -509,7 +549,7 @@ export default function App() {
     {dialog && <TeammateDialog teammate={dialog === 'edit' ? selected : null} projects={projects} onSave={saveTeammate} onClose={() => setDialog(null)} />}
     {fullAccessOpen && <FullAccessDialog onCancel={() => setFullAccessOpen(false)} onConfirm={() => { setFullAccessOpen(false); void applyPermission('full'); }} />}
     {confirm && <ConfirmDialog action={confirm.action} name={confirm.name} onCancel={() => setConfirm(null)} onConfirm={confirmAction} jobsCount={state.jobs.filter(job => job.threadId === confirm.id).length} onRehome={() => { const job = state.jobs.find(item => item.threadId === confirm.id); setConfirm(null); if (job) editJob(job.id); }} />}
-    {settingsTab && <SettingsDialog tab={settingsTab} onTab={setSettingsTab} onClose={closeSettings} preferences={preferences} models={state.models} teammates={state.teammates} selectedThreadId={state.selectedId} jobs={state.jobs} onOpenJobs={job => { const ownerId = job ? job.ownerMissing ? job.deliveryThreadId : job.threadId : state.selectedId || state.teammates[0]?.id; if (!ownerId) return; dispatch({ type: 'select', id: ownerId }); setView('chat'); closeSettings(); editJob(job?.id); }} version={version} onSaved={(result: DesktopSettingsResult) => { setPreferences(result.preferences); dispatch({ type: 'event', event: { type: 'settings-updated', ...result } }); }} />}
+    {settingsTab && <Suspense fallback={null}><SettingsDialog tab={settingsTab} onTab={setSettingsTab} onClose={closeSettings} preferences={preferences} models={state.models} teammates={state.teammates} selectedThreadId={state.selectedId} jobs={state.jobs} onOpenJobs={job => { const ownerId = job ? job.ownerMissing ? job.deliveryThreadId : job.threadId : state.selectedId || state.teammates[0]?.id; if (!ownerId) return; dispatch({ type: 'select', id: ownerId }); setView('chat'); closeSettings(); editJob(job?.id); }} version={version} onSaved={(result: DesktopSettingsResult) => { setPreferences(result.preferences); dispatch({ type: 'event', event: { type: 'settings-updated', ...result } }); }} /></Suspense>}
     {state.approvals[0] && <ApprovalDialog approval={state.approvals[0]} onAnswer={answer} />}
     {state.deviceCode && <div className="modal-backdrop"><div className="auth-dialog" role="dialog" aria-modal="true"><div className="modal-symbol"><Icon name="external" size={22} /></div><h2>Connect to GitHub</h2><p>Open the verification page and enter this code to connect your Copilot account.</p><div className="device-code">{state.deviceCode.user_code}</div><button className="button-primary" onClick={() => void window.ankita.openExternal(state.deviceCode!.verification_uri)}>Open GitHub <Icon name="external" size={15} /></button><small>Waiting for authorization…</small></div></div>}
     {showOnboarding && <OnboardingDialog initialName={preferences.username} initialTimeZone={preferences.timeZone} onSave={saveOnboarding} onSkip={skipOnboarding} />}

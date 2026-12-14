@@ -45,10 +45,13 @@ async function trustedIntercept(service, request) {
 test('phone browser pairs, reviews context, approves real work, resumes the same task and loses revoked access', async t => {
   const workspace = path.join(directory, 'workspace'); fs.mkdirSync(workspace);
   const profile = path.join(directory, 'desktop'); fs.mkdirSync(profile);
+  // Ask mode: teammates take their mode from saved settings, so seed it.
+  fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ version: 1, settings: { permissionMode: 'ask' } }));
   const engine = new DesktopEngine({ teammateFile: path.join(profile, 'teammates.json'), settingsFile: path.join(profile, 'settings.json'),
     sessionsDir: path.join(profile, 'sessions'), projectsFile: path.join(profile, 'projects.json'), channelsFile: path.join(profile, 'channels.json'),
     credentialFile: path.join(profile, 'credentials.json'), composioFile: path.join(profile, 'composio.json'), composioGrantsFile: path.join(profile, 'grants.json'),
-    AgentClass: Agent, config: { provider: 'fixture', model: 'fixture-model', tools: true, autoApprove: false, contextWindow: 131072, maxTokens: 1000, memoryRecallChars: 0, memoryConsolidation: false },
+    // Ask mode: this surface is about the phone reviewing and approving real work.
+    AgentClass: Agent, config: { provider: 'fixture', model: 'fixture-model', tools: true, autoApprove: false, permissionMode: 'ask', contextWindow: 131072, maxTokens: 1000, memoryRecallChars: 0, memoryConsolidation: false },
     bootstrap: async () => ({ client: {}, models: [{ id: 'fixture-model' }], model: 'fixture-model', provider: { name: 'fixture' } }),
     mcp: { reconcile: async () => {}, ensureComposio: async () => {}, summaries: () => [], specs: () => [], alwaysOnIds: () => [], has: () => false, closeAll: async () => {} } });
   let browser, service;

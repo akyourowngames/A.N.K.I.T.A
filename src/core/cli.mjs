@@ -374,7 +374,6 @@ export async function main({ voiceIO = {} } = {}) {
   if (opts.model && !applyCustomProviderSelection(config, opts.model)) config.model = opts.model;
   if (opts.maxTokens) { config.maxTokens = opts.maxTokens; config.maxTokensExplicit = true; }
   if (opts.tools === false) config.tools = false;
-  if (opts.yes) config.autoApprove = true;
   if (opts.apiBase) config.apiBase = opts.apiBase;
   if (opts.apiKey) config.apiKey = opts.apiKey;
 
@@ -400,7 +399,7 @@ export async function main({ voiceIO = {} } = {}) {
       ["AGENT_NAME", config.agentName],
       ["MODEL", config.model || "(auto)"],
       ["TOOLS", config.tools ? "on" : "off"],
-      ["AUTO_APPROVE", config.autoApprove ? "on" : "off"],
+      ["PERMISSION_MODE", config.permissionMode || "(app setting; --yes grants this session)"],
       ["HISTORY_MESSAGES", config.historyMessages],
       ["MAX_TOKENS", config.maxTokensExplicit ? config.maxTokens : "(model default)"],
       ["MAX_TOOL_CHARS", config.maxToolChars],
@@ -633,6 +632,8 @@ export async function main({ voiceIO = {} } = {}) {
       });
     },
   });
+  // -y/--yes is this session's grant only; AUTO_APPROVE as an env setting is retired.
+  if (opts.yes) agent.autoApprove = true;
   agent.model = model;
   if (resumedTask) {
     const project = resumedTask.projectId ? new ProjectStore(PROJECTS_FILE).load().find(resumedTask.projectId) : null;
@@ -1334,7 +1335,8 @@ export async function main({ voiceIO = {} } = {}) {
           : (toolName, detail) =>
               daemonRef
                 ? daemonRef.confirmOwner(toolName, detail)
-                : Promise.resolve(config.autoApprove === true),
+                // Unattended routines with no chat to ask are denied, never self-approved.
+                : Promise.resolve(false),
       print: () => {},
       write: () => {},
     });
@@ -1489,7 +1491,7 @@ export async function main({ voiceIO = {} } = {}) {
         term.line(`  ${"AGENT_NAME".padEnd(16)} ${c.bold(fresh.agentName)}${fresh.agentName !== config.agentName ? c.dim("  (restart or /reload)") : ""}`);
         term.line(`  ${"MODEL".padEnd(16)} ${agent.model}`);
         term.line(`  ${"TOOLS".padEnd(16)} ${agent.useTools ? "on" : "off"}`);
-        term.line(`  ${"AUTO_APPROVE".padEnd(16)} ${agent.autoApprove ? "on" : "off"}`);
+        term.line(`  ${"PERMISSION_MODE".padEnd(16)} ${agent.autoApprove ? "full (this session)" : (config.permissionMode || "ask")}`);
         term.line(`  ${"HISTORY_MESSAGES".padEnd(16)} ${config.historyMessages}`);
         term.line(`  ${"MAX_TOKENS".padEnd(16)} ${config.maxTokens}`);
         term.line(

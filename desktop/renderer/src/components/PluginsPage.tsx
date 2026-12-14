@@ -7,6 +7,9 @@ import { McpSection } from './McpSection';
 import { BrowserPluginsSection } from './BrowserPluginsSection';
 import { ComputerUseSection } from './ComputerUseSection';
 import { SecureStoreAccounts } from './SecureStore';
+import { PluginGridSkeleton } from './Skeleton';
+import { CACHE_KEYS, CACHE_TTL_MS, pluginsCatalogKey } from '../lib/cache-keys';
+import { isFresh, readCache, writeCache } from '../lib/resource-cache';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 
 const PAGE_SIZE = 24;
@@ -43,15 +46,16 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
   chrome: string; sidebarOpen: boolean; onToggleSidebar: () => void; onOpenSettings: () => void; hasComposioKey: boolean; toolsRevision: number;
   initialSection?: 'apps' | 'skills' | 'mcp';
 }) {
-  const [overview, setOverview] = useState<PluginsOverview | null>(null);
-  const [cards, setCards] = useState<PluginCard[]>([]);
+  const cachedOverview = readCache(CACHE_KEYS.pluginsOverview)?.value as PluginsOverview | undefined;
+  const [overview, setOverview] = useState<PluginsOverview | null>(cachedOverview ?? null);
+  const [cards, setCards] = useState<PluginCard[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [tab, setTab] = useState<'discover' | 'installed'>('discover');
   const [section, setSection] = useState<'apps' | 'skills' | 'mcp'>(initialSection);
   useEffect(() => { setSection(initialSection); }, [initialSection]);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedOverview);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [acting, setActing] = useState<string | null>(null);
@@ -66,7 +70,12 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
   const loadOverview = useCallback(async (reconnect = false) => {
     setRefreshing(true);
     try {
+      if (!reconnect && isFresh(CACHE_KEYS.pluginsOverview, CACHE_TTL_MS.pluginsOverview)) {
+        const cached = readCache(CACHE_KEYS.pluginsOverview);
+        if (cached) { setOverview(cached.value as PluginsOverview); setLoading(false); return cached.value as PluginsOverview; }
+      }
       const result = await window.ankita.invoke<PluginsOverview>(reconnect ? 'pluginsRefresh' : 'pluginsOverview');
+      writeCache(CACHE_KEYS.pluginsOverview, result);
       setOverview(result); setError('');
       return result;
     } catch (cause) { setError(cleanErrorMessage(cause)); return null; }
@@ -76,18 +85,23 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
   useEffect(() => { void loadOverview(); }, [loadOverview, hasComposioKey, toolsRevision]);
 
   useEffect(() => {
-    if (!overview || overview.mode === 'unavailable') { setCards([]); setCursor(null); return; }
+    // The catalog and the overview are independent IPC calls; fire both together
+    // so the app list does not wait for the connected-services network round trip.
+    if (!hasComposioKey) { setCards([]); setCursor(null); return; }
+    const cacheKey = pluginsCatalogKey(query.trim());
+    const cached = readCache(cacheKey)?.value as { cards: PluginCard[]; nextCursor: string | null } | undefined;
+    if (cached) { setCards(cached.cards); setCursor(cached.nextCursor); if (isFresh(cacheKey, CACHE_TTL_MS.pluginsCatalog)) return; }
     const id = ++requestId.current;
     const timer = window.setTimeout(async () => {
       setCatalogBusy(true); setVisible(PAGE_SIZE);
       try {
         const result = await window.ankita.invoke<PluginsCatalogPage>('pluginsCatalog', { query: query.trim() });
-        if (id === requestId.current) { setCards(result.cards); setCursor(result.nextCursor); setError(''); }
-      } catch (cause) { if (id === requestId.current) setError(cleanErrorMessage(cause)); }
+        if (id === requestId.current) { setCards(result.cards); setCursor(result.nextCursor); setError(''); writeCache(cacheKey, { cards: result.cards, nextCursor: result.nextCursor }); }
+      } catch (cause) { if (id === requestId.current) { setCards([]); setError(cleanErrorMessage(cause)); } }
       finally { if (id === requestId.current) setCatalogBusy(false); }
     }, query ? 250 : 0);
     return () => { window.clearTimeout(timer); requestId.current++; };
-  }, [overview?.mode, query]);
+  }, [hasComposioKey, query]);
 
   useEffect(() => {
     if (!awaiting) return;
@@ -121,18 +135,19 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
   const services = overview?.services || {};
   const installed = useMemo(() => Object.entries(services).filter(([, item]) => item.connected || item.pending || item.accounts.length).sort(([a], [b]) => a.localeCompare(b)), [services]);
   const installedCount = installed.filter(([, item]) => item.connected).length;
-  const lookup = (slug: string) => cards.find(card => card.slug === slug) || { slug, label: title(slug), blurb: '', noAuth: false, logo: '' };
+  const lookup = (slug: string) => (cards ?? []).find(card => card.slug === slug) || { slug, label: title(slug), blurb: '', noAuth: false, logo: '' };
 
   const loadMore = async () => {
-    if (visible < cards.length) { setVisible(current => current + PAGE_SIZE); return; }
+    if (visible < (cards?.length ?? 0)) { setVisible(current => current + PAGE_SIZE); return; }
     if (!cursor || catalogBusy) return;
     const id = requestId.current;
     setCatalogBusy(true);
     try {
       const result = await window.ankita.invoke<PluginsCatalogPage>('pluginsCatalog', { query: query.trim(), cursor });
       if (id !== requestId.current) return;
-      setCards(current => [...current, ...result.cards.filter(card => !current.some(old => old.slug === card.slug))]);
-      setCursor(result.nextCursor); setVisible(current => current + PAGE_SIZE);
+      const merged = [...(cards ?? []), ...result.cards.filter(card => !(cards ?? []).some(old => old.slug === card.slug))];
+      setCards(merged); setCursor(result.nextCursor); setVisible(current => current + PAGE_SIZE);
+      writeCache(pluginsCatalogKey(query.trim()), { cards: merged, nextCursor: result.nextCursor });
     } catch (cause) { setError(cleanErrorMessage(cause)); }
     finally { if (id === requestId.current) setCatalogBusy(false); }
   };
@@ -188,7 +203,7 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
     </div>;
   };
 
-  const shown = cards.slice(0, visible);
+  const shown = (cards ?? []).slice(0, visible);
   const popular = !query ? [...shown].sort((a, b) => {
     const ai = featured.indexOf(a.slug), bi = featured.indexOf(b.slug);
     return (ai < 0 ? 100 : ai) - (bi < 0 ? 100 : bi);
@@ -214,15 +229,15 @@ export function PluginsPage({ chrome, sidebarOpen, onToggleSidebar, onOpenSettin
       {error && <div className="plugins-alert" role="alert"><Icon name="alert" size={16} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss error"><Icon name="close" size={15} /></button></div>}
       {notice && <div className="plugins-notice" role="status"><Icon name="check" size={16} /><span>{notice}</span><button type="button" onClick={() => setNotice('')} aria-label="Dismiss notice"><Icon name="close" size={15} /></button></div>}
 
-      {loading ? <div className="plugins-loading">Loading connected apps…</div> : !overview ? <div className="plugins-setup"><span className="plugins-setup-icon"><Icon name="alert" size={22} /></span><div><h2>Connected apps are unavailable</h2><p>Check the error above, then try again.</p><button type="button" className="settings-secondary" onClick={() => void loadOverview()}>Try again</button></div></div> : overview.mode === 'unavailable' ? <div className="plugins-setup"><span className="plugins-setup-icon"><Icon name="key" size={22} /></span><div><h2>Connect your Composio project</h2><p>Add a project key to browse the app catalog, authorize accounts, and give Ankita access to their tools.</p><button type="button" className="settings-primary" onClick={onOpenSettings}>Set up Composio <Icon name="arrowRight" size={15} /></button></div></div> : <>
+      {loading ? <PluginGridSkeleton label="Loading connected apps" /> : !overview ? <div className="plugins-setup"><span className="plugins-setup-icon"><Icon name="alert" size={22} /></span><div><h2>Connected apps are unavailable</h2><p>Check the error above, then try again.</p><button type="button" className="settings-secondary" onClick={() => void loadOverview()}>Try again</button></div></div> : overview.mode === 'unavailable' ? <div className="plugins-setup"><span className="plugins-setup-icon"><Icon name="key" size={22} /></span><div><h2>Connect your Composio project</h2><p>Add a project key to browse the app catalog, authorize accounts, and give Ankita access to their tools.</p><button type="button" className="settings-primary" onClick={onOpenSettings}>Set up Composio <Icon name="arrowRight" size={15} /></button></div></div> : <>
         <div className="plugins-toolbar"><div className="plugins-tabs" role="tablist" aria-label="Plugin views"><button type="button" role="tab" aria-selected={tab === 'discover'} className={tab === 'discover' ? 'active' : ''} onClick={() => setTab('discover')}>Discover</button><button type="button" role="tab" aria-selected={tab === 'installed'} className={tab === 'installed' ? 'active' : ''} onClick={() => setTab('installed')}>Installed <span>{installedCount}</span></button></div><span className={`plugins-connection ${overview?.live ? 'live' : ''}`}><i />{overview?.live ? 'Connected' : 'Composio ready'}</span></div>
         {tab === 'discover' ? <>
           <label className="plugins-search"><Icon name="search" size={18} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search apps and tools" aria-label="Search plugins" /><kbd>{navigator.platform.includes('Mac') ? '⌘ K' : 'Ctrl K'}</kbd></label>
-          {catalogBusy && !cards.length ? <div className="plugins-loading">Searching apps…</div> : <>
+          {catalogBusy && !cards ? <PluginGridSkeleton label="Searching apps" rows={4} /> : <>
             {popular.length > 0 && <section className="plugins-section"><div className="plugins-section-head"><h2>Popular</h2><span>Start with the essentials</span></div><div className="plugin-grid">{popular.map(renderRow)}</div></section>}
-            {remainder.length > 0 && <section className="plugins-section"><div className="plugins-section-head"><h2>{query ? `Results for “${query}”` : 'Explore all'}</h2><span>{query ? `${cards.length} found so far` : 'Browse the catalog'}</span></div><div className="plugin-grid">{remainder.map(renderRow)}</div></section>}
-            {!shown.length && !catalogBusy && <div className="plugins-empty"><Icon name="search" size={22} /><h2>No apps found yet</h2><p>{cursor ? 'There are more catalog pages to search.' : query ? 'Try a different name or keyword.' : 'The catalog is empty right now. Try refreshing.'}</p></div>}
-            {(visible < cards.length || cursor) && <button type="button" className="plugins-more" onClick={() => void loadMore()} disabled={catalogBusy}>{catalogBusy ? 'Loading…' : query ? 'Search more apps' : 'Show more apps'} <Icon name="chevron" size={15} /></button>}
+            {remainder.length > 0 && <section className="plugins-section"><div className="plugins-section-head"><h2>{query ? `Results for “${query}”` : 'Explore all'}</h2><span>{query ? `${cards?.length ?? 0} found so far` : 'Browse the catalog'}</span></div><div className="plugin-grid">{remainder.map(renderRow)}</div></section>}
+            {cards && !shown.length && !catalogBusy && <div className="plugins-empty"><Icon name="search" size={22} /><h2>No apps found yet</h2><p>{cursor ? 'There are more catalog pages to search.' : query ? 'Try a different name or keyword.' : 'The catalog is empty right now. Try refreshing.'}</p></div>}
+            {(visible < (cards?.length ?? 0) || cursor) && <button type="button" className="plugins-more" onClick={() => void loadMore()} disabled={catalogBusy}>{catalogBusy ? 'Loading…' : query ? 'Search more apps' : 'Show more apps'} <Icon name="chevron" size={15} /></button>}
           </>}
         </> : <section className="plugins-section installed"><div className="plugins-section-head"><h2>Your apps</h2><span>{installedCount} connected</span></div>{installed.length ? <div className="plugin-grid">{installed.map(([slug]) => renderRow(lookup(slug)))}</div> : <div className="plugins-empty"><Icon name="plug" size={23} /><h2>Nothing connected yet</h2><p>Find an app in Discover and connect an account to get started.</p><button type="button" className="settings-secondary" onClick={() => setTab('discover')}>Explore plugins</button></div>}</section>}
       </>}

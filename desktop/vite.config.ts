@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
+import { chunkFor } from './chunk-groups';
 
 const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
 
@@ -17,6 +18,7 @@ export default defineConfig({
         island: fileURLToPath(new URL('./renderer/island.html', import.meta.url)),
         overlay: fileURLToPath(new URL('./renderer/overlay.html', import.meta.url)),
       },
+      output: { manualChunks: chunkFor },
     },
   },
   // The renderer imports the shared version module from ../shared, which is

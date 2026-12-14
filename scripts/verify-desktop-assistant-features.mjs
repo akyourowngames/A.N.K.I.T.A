@@ -77,8 +77,8 @@ const server = http.createServer(async (request, response) => {
   } catch (error) { errors.push(error.message); console.error(`FEATURE_FIXTURE_ERROR: ${error.message}`); response.statusCode = 500; response.end('Fixture failed'); }
 });
 await new Promise(resolve => server.listen(0, HOST, resolve));
-new DesktopSettingsStore(path.join(config, 'desktop-settings.json')).update({ provider: 'custom', model: MODEL, customApiBase: `http://${HOST}:${server.address().port}`, customApiKey: '', composioApiKey: '', profileSetupDone: true, username: 'Verification', timeZone: 'UTC' });
-fs.writeFileSync(path.join(config, 'config.env'), 'ALLOW_PRIVATE_HOSTS=1\nMEMORY_CONSOLIDATION=0\nAUTO_APPROVE=1\n');
+new DesktopSettingsStore(path.join(config, 'desktop-settings.json')).update({ provider: 'custom', model: MODEL, customApiBase: `http://${HOST}:${server.address().port}`, customApiKey: '', composioApiKey: '', profileSetupDone: true, username: 'Verification', timeZone: 'UTC', permissionMode: 'full', permissionModeConfirmedAt: Date.now() });
+fs.writeFileSync(path.join(config, 'config.env'), 'ALLOW_PRIVATE_HOSTS=1\nMEMORY_CONSOLIDATION=0\n');
 fs.writeFileSync(path.join(config, 'daemon.log'), `Legacy job log ${FAKE_KEY}`);
 const old = path.join(config, 'sessions'); fs.mkdirSync(old); fs.writeFileSync(path.join(old, 'old.json'), JSON.stringify({ messages: [{ role: 'user', content: FAKE_KEY }] }));
 let application, appOutput;

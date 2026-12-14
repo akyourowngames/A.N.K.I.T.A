@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { DesktopSkill, DesktopSkillError } from '../../../shared/wire';
 import { Icon } from './Icons';
+import { PluginGridSkeleton } from './Skeleton';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 
 export function SkillsSection() {
@@ -56,7 +57,7 @@ export function SkillsSection() {
     {failures.length > 0 && <div className="plugins-alert" role="alert"><Icon name="alert" size={16} /><span><strong>{failures.length === 1 ? '1 skill could not load.' : `${failures.length} skills could not load.`}</strong>{' '}{failures.map(item => `${item.name}: ${item.error}`).join(' · ')}{' '}Fix or reinstall the skill, then reopen this page.</span></div>}
     <div className="plugins-toolbar"><div className="plugins-tabs"><span className="skills-tab-label">Installed skills <small>{skills?.length || 0}</small></span></div><span className="plugins-connection live"><i />{enabledCount} enabled</span></div>
     {startup && <details className="skill-detail-instructions"><summary>Startup timings</summary><p>{startup}</p><button type="button" onClick={() => { void window.ankita.invoke<string>('getStartupProfile').then(setStartup).catch(cause => setError(cleanErrorMessage(cause))); }}>Refresh timings</button></details>}
-    {skills === null && !error ? <div className="plugins-loading">Loading skills…</div> : skills?.length === 0 ? <div className="plugins-empty"><Icon name="file" size={22} /><h2>No skills installed</h2><p>Installed skills will appear here.</p></div> : <>
+    {skills === null && !error ? <PluginGridSkeleton label="Loading installed skills" rows={5} /> : skills?.length === 0 ? <div className="plugins-empty"><Icon name="file" size={22} /><h2>No skills installed</h2><p>Installed skills will appear here.</p></div> : <>
       <label className="plugins-search"><Icon name="search" size={18} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search installed skills" aria-label="Search installed skills" /></label>
       <section className="plugins-section"><div className="plugins-section-head"><h2>Your skills</h2><span>{enabledCount} of {skills?.length || 0} enabled</span></div>
         {visible.length ? <div className="plugin-grid">{visible.map(skill => <div className="plugin-row skill-row" key={skill.name}>

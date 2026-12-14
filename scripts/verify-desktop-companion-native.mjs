@@ -50,8 +50,8 @@ const provider = http.createServer(async (request, response) => {
 });
 await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
 const apiBase = 'http://127.0.0.1:' + provider.address().port + '/v1';
-await fs.writeFile(path.join(config, 'config.env'), 'PROVIDER=custom\nAPI_BASE=' + apiBase + '\nMODEL=fixture-model\nAUTO_APPROVE=off\nTOOLS=on\nMEMORY_CONSOLIDATION=off\n');
-await fs.writeFile(path.join(config, 'desktop-settings.json'), JSON.stringify({ version: 1, settings: { provider: 'custom', customApiBase: apiBase, model: 'fixture-model', profileSetupDone: true, username: 'Fixture', timeZone: 'UTC' } }));
+await fs.writeFile(path.join(config, 'config.env'), 'PROVIDER=custom\nAPI_BASE=' + apiBase + '\nMODEL=fixture-model\nTOOLS=on\nMEMORY_CONSOLIDATION=off\n');
+await fs.writeFile(path.join(config, 'desktop-settings.json'), JSON.stringify({ version: 1, settings: { provider: 'custom', customApiBase: apiBase, model: 'fixture-model', profileSetupDone: true, username: 'Fixture', timeZone: 'UTC', permissionMode: 'full', permissionModeConfirmedAt: Date.now() } }));
 const entry = path.join(fixture, 'entry.mjs');
 await fs.writeFile(entry, "import { app } from 'electron';\napp.setPath('userData', process.env.ANKITA_NATIVE_DATA);\napp.setVersion(process.env.ANKITA_NATIVE_VERSION);\nawait import(process.env.ANKITA_NATIVE_MAIN);\n");
 let app;

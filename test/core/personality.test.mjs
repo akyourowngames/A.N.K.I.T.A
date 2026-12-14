@@ -112,12 +112,14 @@ test('personality never displaces a discovered tool in a constrained context', a
     })),
   });
   for (const personality of [card.DEFAULT_PERSONALITY, large]) {
-    const agent = new Agent({ client: {}, config: { tools: true, contextWindow: 32768, subagentsEnabled: true, personality }, memoryEnabled: false, autoProject: false, workspacePath: temp(t), print: () => {}, write: () => {} });
+    // Explicit headroom: the core catalogue grew past an exact 32k window, and
+    // this test is about style vs work tools, not about the tightest window.
+    const agent = new Agent({ client: {}, config: { tools: true, contextWindow: 36000, subagentsEnabled: true, personality }, memoryEnabled: false, autoProject: false, workspacePath: temp(t), print: () => {}, write: () => {} });
     await agent.runToolCall({ id: 'discover', type: 'function', function: { name: 'find_tools', arguments: JSON.stringify({ query: 'delegate' }) } });
     assert.ok(agent.currentSpecs().some(spec => spec.function.name === 'delegate_task'), 'Optional style cannot evict a discovered work tool');
     if (personality === large) {
       assert.ok(agent.messages[0].content.includes('d'.repeat(23)), 'a tight prompt keeps a short part of the user’s saved voice');
-      assert.match(agent.messages[0].content, /Conversation style:/, 'the fallback still identifies the saved text as style guidance');
+      assert.match(agent.messages[0].content, /Conversation (style|personality)/, 'the fallback still identifies the saved text as style guidance');
       assert.ok(!agent.messages[0].content.includes('Example exchanges'), 'the budget fallback removes examples before the voice');
     }
   }

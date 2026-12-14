@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { redactValue } from '../security/secret-scrubber.mjs';
 import { capOutput } from '../../tools/shared/_shared.mjs';
 import { acquireTaskLock } from './task-lock.mjs';
+import { statSignature } from '../../desktop/electron/file-cache.mjs';
 
 export const ASSISTANT_TASK_DIRECTORY = 'assistant-tasks'; // Profile-local work checkpoints shared by foreground hosts.
 export const ASSISTANT_TASK_FILE = 'task.json'; // One atomic record per task: independent tasks cannot overwrite each other.
@@ -55,6 +56,8 @@ export class AssistantTaskStore {
     fs.mkdirSync(directory, { recursive: true, mode: PRIVATE_DIR_MODE });
     this.directory = fs.realpathSync(directory); this.transform = transform; this.runtimeId = runtimeId;
     this.isProcessAlive = isProcessAlive; this.limit = Math.max(1, limit); this.now = now; this.issues = []; this.leftovers = [];
+    this.records = new Map(); // Task id -> { signature, task }: reparse only records whose mtime/size changed.
+    this.scanSignature = undefined; this.scanTasks = []; this.scanIssues = []; // undefined means "never scanned".
   }
   /** Zombie folders a prune could not remove; kept observable instead of swallowed. */
   get pruneLeftovers() { return [...this.leftovers]; }
@@ -78,11 +81,33 @@ export class AssistantTaskStore {
     return task;
   }
   list({ ownerId, projectId } = {}) {
-    this.issues = [];
-    return fs.readdirSync(this.directory, { withFileTypes: true }).filter(entry => entry.isDirectory() && UUID_RE.test(entry.name))
-      .flatMap(entry => { try { const task = this.get(entry.name); return task ? [task] : []; } catch (error) { this.issues.push({ id: entry.name, error: label(error.message) }); return []; } })
+    return this.#scan()
       .filter(task => (ownerId === undefined || task.ownerId === ownerId) && (projectId === undefined || task.projectId === projectId))
       .sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
+  }
+  /**
+   * One directory read plus a stat per record. Parsing happens only for records
+   * whose `mtimeMs:size` signature changed, and calls with an unchanged
+   * signature reuse the last result without reading any record again.
+   */
+  #scan() {
+    this.issues = [];
+    const found = fs.readdirSync(this.directory, { withFileTypes: true }).filter(entry => entry.isDirectory() && UUID_RE.test(entry.name))
+      .map(entry => ({ id: entry.name, file: path.join(this.directory, entry.name, ASSISTANT_TASK_FILE) }))
+      .map(entry => ({ ...entry, signature: statSignature(entry.file) }));
+    const signature = found.map(entry => `${entry.id}=${entry.signature}`).join('|');
+    if (signature === this.scanSignature) { this.issues = [...this.scanIssues]; return this.scanTasks; }
+    const records = new Map(), tasks = [];
+    for (const entry of found) {
+      const cached = this.records.get(entry.id);
+      if (entry.signature !== null && cached?.signature === entry.signature) { records.set(entry.id, cached); tasks.push(cached.task); continue; }
+      try {
+        const task = this.get(entry.id);
+        if (task) { records.set(entry.id, { signature: entry.signature, task }); tasks.push(task); }
+      } catch (error) { this.issues.push({ id: entry.id, error: label(error.message) }); }
+    }
+    this.records = records; this.scanSignature = signature; this.scanTasks = tasks; this.scanIssues = [...this.issues];
+    return tasks;
   }
   readIssues() { this.list(); return structuredClone(this.issues); }
   #write(task) {
@@ -94,7 +119,13 @@ export class AssistantTaskStore {
       fd = fs.openSync(temporary, 'wx', PRIVATE_FILE_MODE); fs.writeFileSync(fd, text); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined;
       fs.renameSync(temporary, file);
     } finally { if (fd !== undefined) fs.closeSync(fd); try { fs.unlinkSync(temporary); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
-    return structuredClone(safe);
+    const saved = structuredClone(safe);
+    // Record what this process just wrote so the next list() does not parse it
+    // again; the aggregate signature is rebuilt because the cached list still
+    // holds the previous record object.
+    this.records.set(task.id, { signature: statSignature(file), task: saved });
+    this.scanSignature = undefined;
+    return saved;
   }
   #mutate(id, change, ownerId) {
     const folder = this.#folder(id);

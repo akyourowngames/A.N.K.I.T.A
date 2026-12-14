@@ -7,3 +7,5 @@ import './styles.css';
 import './workbench.css';
 
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+// First-frame marker for boot measurements; harmless in production.
+requestAnimationFrame(() => performance.mark('ankita:first-paint'));

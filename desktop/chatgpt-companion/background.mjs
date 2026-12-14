@@ -65,7 +65,10 @@ export async function ensureTarget(current, targetUrl, { bind = true } = {}) {
   }
   const available = await tabs(current), tab = available.find(tab => tab.id === selected.id);
   if (!tab) return; // The same opening is still navigating; observing it later cannot create a duplicate window.
-  if (conversationId ? tab.conversationId !== conversationId : tab.conversationId === null && tab.openingId !== openingId) return;
+  // Before its first Send, a tab proves its identity by the opening it carries;
+  // a tab that navigated to another conversation may carry no opening at all
+  // and must never inherit this request's binding.
+  if (conversationId ? tab.conversationId !== conversationId : tab.openingId !== openingId) return;
   if (bind) await request(current, wire.routes.bind, { browserId: current.browserId, tabId: tab.id, conversationId: tab.conversationId,
     ...(tab.openingId ? { openingId: tab.openingId } : {}) });
 }

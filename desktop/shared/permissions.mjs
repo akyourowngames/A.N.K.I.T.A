@@ -33,6 +33,15 @@ export function permissionModeOf(ctx) {
   return normalizePermission(ctx?.permissionMode) || normalizePermission(ctx?.config?.permissionMode) || 'ask';
 }
 
+/**
+ * Mode after the in-memory session grant ("Always allow", CLI --yes, scheduled
+ * job grant). The grant is an input to the one matrix, never a parallel bypass,
+ * so every approval decision still flows through permissionDecision().
+ */
+export function effectiveMode(ctx) {
+  return ctx?.autoApprove === true ? 'full' : permissionModeOf(ctx);
+}
+
 export function isFullAccess(ctx) {
   return permissionModeOf(ctx) === 'full';
 }

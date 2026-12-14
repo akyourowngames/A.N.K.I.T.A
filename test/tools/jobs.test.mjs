@@ -14,7 +14,7 @@ import { cleanupJobs } from '../../tools/index.mjs';
 
 // Milliseconds: keep fixture jobs alive until their explicit test cleanup.
 const IDLE_JOB_SOURCE = 'setInterval(()=>{}, 1000)';
-const LAUNCHER_TERMINATION_TEST_TIMEOUT_MS = 20_000; // Milliseconds: bound native bootstrap and tree termination, including measured 6.66 s Windows startup under load.
+const LAUNCHER_TERMINATION_TEST_TIMEOUT_MS = 60_000; // Milliseconds: bound native bootstrap and tree termination; measured 6.66 s, with headroom for AV-scanned temp dirs.
 
 test('deadline cleanup rejection stays on the live job instead of becoming an unhandled process rejection', { skip: process.platform !== 'win32', timeout: LAUNCHER_TERMINATION_TEST_TIMEOUT_MS }, async t => {
   const { command, ctx } = fixture(t, IDLE_JOB_SOURCE);

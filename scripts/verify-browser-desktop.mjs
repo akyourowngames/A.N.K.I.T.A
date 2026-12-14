@@ -83,8 +83,8 @@ const server = http.createServer(async (request, response) => {
 });
 await new Promise(resolve => server.listen(0, HOST, resolve));
 base = `http://${HOST}:${server.address().port}`;
-new DesktopSettingsStore(path.join(configDirectory, 'desktop-settings.json')).update({ provider: 'custom', model: MODEL, customApiBase: `${base}/v1`, customApiKey: '', composioApiKey: '', username: 'Verification', profileSetupDone: true, appearance: 'graphite' });
-fs.writeFileSync(path.join(configDirectory, 'config.env'), 'ALLOW_PRIVATE_HOSTS=1\nMEMORY_CONSOLIDATION=0\nAUTO_APPROVE=1\n');
+new DesktopSettingsStore(path.join(configDirectory, 'desktop-settings.json')).update({ provider: 'custom', model: MODEL, customApiBase: `${base}/v1`, customApiKey: '', composioApiKey: '', username: 'Verification', profileSetupDone: true, appearance: 'graphite', permissionMode: 'full', permissionModeConfirmedAt: Date.now() });
+fs.writeFileSync(path.join(configDirectory, 'config.env'), 'ALLOW_PRIVATE_HOSTS=1\nMEMORY_CONSOLIDATION=0\n');
 let application;
 let appOutput;
 let diagnostics = '';

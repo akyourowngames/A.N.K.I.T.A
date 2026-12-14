@@ -3,6 +3,7 @@ import type { Project } from '../../../shared/wire';
 import { Icon } from './Icons';
 import { WindowControls } from './WindowControls';
 import { TeammateAvatar } from './TeammateAvatar';
+import { ProjectsSkeleton } from './Skeleton';
 import { ASSISTANT_ACTIONS } from '../../../shared/assistant.mjs';
 
 type Draft = { name: string; summary: string; path: string; repo: string; client: string; conventions: string };
@@ -25,7 +26,7 @@ function workDate(at: string) {
 }
 
 export function ProjectsPage({ projects, selectedThread, chrome, sidebarOpen, onToggleSidebar, onRefresh, onAssign }: {
-  projects: Project[]; selectedThread: { id: string; name: string; projectId: string | null } | null;
+  projects: Project[] | null; selectedThread: { id: string; name: string; projectId: string | null } | null;
   chrome: string; sidebarOpen: boolean; onToggleSidebar: () => void; onRefresh: () => Promise<void>;
   onAssign: (projectId: string | null) => Promise<void>;
 }) {
@@ -40,7 +41,7 @@ export function ProjectsPage({ projects, selectedThread, chrome, sidebarOpen, on
   const [recordEdit, setRecordEdit] = useState<{ projectId: string; kind: 'note' | 'decision'; ref: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const project = projects.find(item => item.id === id) || null;
+  const project = (projects || []).find(item => item.id === id) || null;
   const input = project ? inputs[project.id] || emptyInput : emptyInput;
   const setInput = (projectId: string, patch: Partial<ProjectInput>) => setInputs(current => ({ ...current, [projectId]: { ...(current[projectId] || emptyInput), ...patch } }));
   const clearSubmitted = (projectId: string, field: 'todo' | 'record', value: string) => setInputs(current => {
@@ -56,8 +57,8 @@ export function ProjectsPage({ projects, selectedThread, chrome, sidebarOpen, on
     const sessionId = entry.source?.sessionId;
     return sessionId && recentWork.findIndex(other => other.source?.sessionId === sessionId) === index ? sessionId : null;
   };
-  const liveProjects = projects.filter(item => !item.archived);
-  useEffect(() => { if (!creating && !projects.some(item => item.id === id)) setId(projects[0]?.id || null); }, [projects, id, creating]);
+  const liveProjects = (projects || []).filter(item => !item.archived);
+  useEffect(() => { if (!projects || creating) return; if (!projects.some(item => item.id === id)) setId(projects[0]?.id || null); }, [projects, id, creating]);
   useEffect(() => { if (project && !editing) setDraft(draftOf(project)); }, [project?.id, editing]);
 
   const run = async (action: string, payload: unknown) => {
@@ -98,10 +99,10 @@ export function ProjectsPage({ projects, selectedThread, chrome, sidebarOpen, on
   return <main className="projects-pane">
     <header className="projects-header drag-region"><div className="no-drag">{!sidebarOpen && <>{chrome === 'custom' && <WindowControls />}<button className="icon-button" onClick={onToggleSidebar} aria-label="Show sidebar" aria-expanded={false}><Icon name="panelLeft" size={18} /></button></>}<span>Projects</span></div><button className="projects-new no-drag" onClick={startNew}><Icon name="plus" size={15} /> New project</button></header>
     <div className="projects-layout">
-      <nav className="projects-list" aria-label="Projects"><div className="projects-list-heading">Your projects <span>{liveProjects.length}</span></div>{liveProjects.map(item => <button key={item.id} title={item.name} aria-label={item.name} aria-current={item.id === id && !creating ? 'page' : undefined} className={item.id === id && !creating ? 'active' : ''} onClick={() => openProject(item)}><span className="project-list-mark"><Icon name="folder" size={16} /></span><span><strong>{item.name}</strong><small>{openTaskLabel(item.todos.filter(task => !task.done).length)}</small></span><Icon name="chevron" size={12} /></button>)}{!liveProjects.length && <p>Create a project to keep its workspace and team context together.</p>}</nav>
+      {projects === null ? <ProjectsSkeleton /> : <nav className="projects-list" aria-label="Projects"><div className="projects-list-heading">Your projects <span>{liveProjects.length}</span></div>{liveProjects.map(item => <button key={item.id} title={item.name} aria-label={item.name} aria-current={item.id === id && !creating ? 'page' : undefined} className={item.id === id && !creating ? 'active' : ''} onClick={() => openProject(item)}><span className="project-list-mark"><Icon name="folder" size={16} /></span><span><strong>{item.name}</strong><small>{openTaskLabel(item.todos.filter(task => !task.done).length)}</small></span><Icon name="chevron" size={12} /></button>)}{!liveProjects.length && <p>Create a project to keep its workspace and team context together.</p>}</nav>}
       <div className="project-detail-scroll"><div className="project-detail">
         {error && <div className="project-error" role="alert">{error}</div>}
-        {creating || editing ? <form className="project-form" onSubmit={event => { event.preventDefault(); void save(); }}>
+        {projects === null ? <ProjectsSkeleton /> : creating || editing ? <form className="project-form" onSubmit={event => { event.preventDefault(); void save(); }}>
           <div className="project-heading"><span className="project-symbol"><Icon name="folder" size={21} /></span><h1>{creating ? 'New project' : 'Project details'}</h1><p>Keep the path, context, and decisions together for every teammate assigned here.</p></div>
           <label>Project name<input autoFocus required maxLength={80} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} placeholder="Name this work" /></label>
           <label>What is it?<textarea rows={3} maxLength={400} value={draft.summary} onChange={event => setDraft({ ...draft, summary: event.target.value })} placeholder="A sentence teammates can carry into each conversation" /></label>

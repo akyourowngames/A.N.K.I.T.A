@@ -4,6 +4,7 @@ import { PHONE_PAIRING_ACTIONS } from '../../../shared/phone-pairing.mjs';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 import { Icon } from './Icons';
 import { StatusPill } from './StatusPill';
+import { SettingsRowsSkeleton } from './Skeleton';
 import { useCopy } from '../lib/clipboard';
 
 const STATUS_REFRESH_MS = 5000; // Device heartbeat is minute-grained; five seconds keeps the list honest.
@@ -137,7 +138,7 @@ export function PhonePairingSettings() {
     </div>}
   </section>;
 
-  if (!snapshot) return <div className="settings-content"><div className="settings-loading">Loading phone pairing…</div>{error && <div className="settings-notice error" role="alert"><Icon name="alert" size={15} />{error}</div>}</div>;
+  if (!snapshot) return <div className="settings-content"><SettingsRowsSkeleton label="Loading phone pairing" rows={2} />{error && <div className="settings-notice error" role="alert"><Icon name="alert" size={15} />{error}</div>}</div>;
 
   return <div className="settings-content phone-settings">
     <div className="settings-heading">

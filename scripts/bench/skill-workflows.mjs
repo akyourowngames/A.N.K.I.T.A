@@ -76,7 +76,9 @@ async function mobile(optimized, failure) {
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     },
   };
-  const host = new ToolHost({ context: { config: { autoApprove: true }, skillsInteractive: true, mcp } });
+  // The session grant is a context input to the permission matrix; a config
+  // flag is no longer read as an approval bypass.
+  const host = new ToolHost({ context: { autoApprove: true, config: {}, skillsInteractive: true, mcp } });
   const driver = calls(host);
   const call = (name, args = {}) => driver.call(`mcp__${SERVER_ID}__${name}`, { device: DEVICE, ...args }).then(JSON.parse);
   await driver.call('find_tools', { query: SERVER_ID });
@@ -113,7 +115,7 @@ async function mobile(optimized, failure) {
 async function workspace(directory, optimized) {
   fs.mkdirSync(directory);
   for (const name of FILES) fs.writeFileSync(path.join(directory, name), BEFORE);
-  const host = new ToolHost({ context: { cwd: directory, workspacePath: directory, config: { autoApprove: true }, skillsInteractive: true } });
+  const host = new ToolHost({ context: { cwd: directory, workspacePath: directory, autoApprove: true, config: {}, skillsInteractive: true } });
   const driver = calls(host);
   if (optimized) await driver.call('skill', { name: 'workspace-batch' });
   for (const name of FILES) assert.match(await driver.call('read_file', { path: name }), /status: old/);

@@ -558,7 +558,8 @@ test('desktop native ToolHost retains the bound workspace and publishes real too
   const { engine, events, calls } = fixture(t);
   await engine.init(); const teammate = engine.createTeammate({ name: 'Native tool teammate' });
   const context = engine.browserContext(teammate.id);
-  engine.config.autoApprove = true;
+  // The live teammate grant an "Always" answer records; global auto-approve is retired.
+  engine.browserAutomaticThreads = new Set([teammate.id]);
   const host = engine.toolHostForBrowser({ ...context, leaseId: 'native-test-lease' });
   const result = await host.execute({ id: 'native-write', name: 'write_file', arguments: { path: 'native.txt', content: 'bound native bytes', cwd: os.tmpdir() } }, { surface: 'core' });
   assert.equal(result.isError, false);
@@ -705,7 +706,7 @@ test('bound desktop native gateway performs real write/edit/readback and command
       view: () => ({ surface: options.surface, status: 'connecting' }), start: async ({ apiKey }) => { helperStarts++; assert.equal(apiKey, 'fixture-restricted-key'); }, close: async () => {} }),
     getContext: id => ({ threadId: id, workspacePath: directory }), toolHostForBinding: binding => new ToolHost({ context: {
       cwd: binding.workspacePath, workspacePath: binding.workspacePath, threadId: binding.threadId, state,
-      config: { autoApprove: true }, allowedTools: new Set(['read_file', 'write_file', 'edit_file', 'run_command', 'job_status', 'job_wait']) } }) });
+      autoApprove: true, allowedTools: new Set(['read_file', 'write_file', 'edit_file', 'run_command', 'job_status', 'job_wait']) } }) });
   t.after(() => manager.close());
   await manager.start({ threadId });
   await manager.bridge.pair({ version: 1, extensionId: 'a'.repeat(32), browserId });

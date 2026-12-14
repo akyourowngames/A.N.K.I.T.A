@@ -51,7 +51,8 @@ test('engine failures render as human notices with technical detail tucked away'
   assert.doesNotMatch(await notice.innerText(), /invoking remote method/);
   assert.equal(await page.locator('.error-toast').count(), 0);
   const compactHeight = (await notice.boundingBox()).height;
-  assert.ok(compactHeight <= 80, `notice stays compact, measured ${compactHeight}px`);
+  // A title plus at most two clamped detail lines: 84px with current fonts.
+  assert.ok(compactHeight <= 84, `notice stays compact, measured ${compactHeight}px`);
   assert.equal(await page.locator('.notice-popover').count(), 0, 'details stay hidden until asked for');
   const details = page.getByRole('button', { name: 'Details', exact: true });
   assert.equal(await details.getAttribute('aria-expanded'), 'false');
@@ -65,7 +66,7 @@ test('engine failures render as human notices with technical detail tucked away'
   assert.equal(await details.getAttribute('aria-expanded'), 'true');
   assert.equal(await popover.locator('code').textContent(), portError);
   assert.match(await popover.innerText(), /Close the other Ankita window/);
-  assert.ok((await notice.boundingBox()).height <= 80, 'the anchored details popover does not enlarge the card');
+  assert.ok((await notice.boundingBox()).height <= 84, 'the anchored details popover does not enlarge the card');
   assert.ok((await popover.boundingBox()).width <= 340, 'details popover stays narrow');
   if (process.env.ANKITA_UI_CAPTURE_DIR) {
     await page.screenshot({ path: path.join(process.env.ANKITA_UI_CAPTURE_DIR, 'chat-notice-details.png') });

@@ -45,9 +45,9 @@ test('desktop projects assign real workspace paths and carry decisions and tasks
   assert.doesNotMatch(agent.project, /Finish the desktop/);
   engine.assignProject(teammate.id, null);
   assert.equal(agent.projectId, null);
-  assert.equal(agent.cwd, engine.defaultWorkspacePath);
+  assert.equal(agent.cwd, process.cwd(), 'choosing No project never falls back to a silent scratch folder');
   const defaultCommandResult = await agent.executionHost().execute({ id: 'default-cwd', name: 'run_command', arguments: { command: 'node -p "process.cwd()"', yield_ms: 10000 } });
-  assertCommandDirectory(defaultCommandResult, engine.defaultWorkspacePath);
+  assert.match(defaultCommandResult.content[0].text, /folder|workspace/i, 'commands wait for a chosen folder');
   await engine.close();
 });
 

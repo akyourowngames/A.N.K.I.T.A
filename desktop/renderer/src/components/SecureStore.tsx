@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import type { SecureStoreRequest, SecureStoreStatus, SecureStoreRecord } from '../../../shared/wire';
 import { SecureStoreDialog } from './SecureStoreDialog';
 import { Icon } from './Icons';
+import { PluginGridSkeleton } from './Skeleton';
 import { relativeTime } from '../lib/relative-time';
 import { secureStoreReceipt } from '../../../shared/secure-store-receipt.mjs';
 const key = (threadId: string, callId: string) => `${threadId}:${callId}`;
@@ -73,7 +74,7 @@ export function SecureStoreAccounts() {
         <div><strong>Browser vault</strong><p>Sign-ins Ankita fills for the built-in browser and Chromium. Sealed with this device's encryption — never shown in chat.</p></div>
       </div>
       {error ? <p className="vault-error" role="alert">{error}</p> : null}
-      {records === null ? <p className="vault-status">Reading the vault…</p>
+      {records === null ? <PluginGridSkeleton label="Reading the vault" rows={3} />
         : count === 0 ? <div className="vault-empty"><Icon name="key" size={20} /><p>No sign-ins saved yet.</p><small>When a browser task asks you to sign in, choose Save and it will appear here.</small></div>
         : <ul className="vault-list">{records.map(record => {
             const host = siteHost(record.website), when = relativeTime(record.updatedAt);

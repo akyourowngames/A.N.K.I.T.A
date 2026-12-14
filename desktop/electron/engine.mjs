@@ -36,6 +36,7 @@ import { todoProgress } from '../shared/todo-progress.mjs';
 import { hydrateIslandState, reduceIslandState, ISLAND_HISTORY_LIMIT } from '../shared/island-state.mjs';
 import { displayArgs, specs as toolSpecs } from '../../tools/index.mjs';
 import { TeammateStore } from './teammates.mjs';
+import { FileCache, statSignature } from './file-cache.mjs';
 import { ApprovalRegistry } from './approvals.mjs';
 import { SecureStore } from './secure-store.mjs';
 import { CredentialRequests } from './credential-requests.mjs';
@@ -285,7 +286,10 @@ function attachmentNames(content) {
 }
 
 const ACTIVE_PROVIDER_CHANGE_MESSAGE = 'Wait for active replies to finish before changing the provider or model'; // One guard message before and after asynchronous provider setup.
+const PROVIDER_CACHE_FILE = 'provider-cache.json'; // Last good provider/model list, beside the desktop settings; lets the picker paint before the network.
 const CHANNEL_SCOPE_SETTINGS = Object.freeze(['projectId', 'model']); // Changes that must wait for the selected teammate's channel work.
+// Missing conversations and session lists return fresh empty values: some
+// callers append to them, so a shared frozen view would break those paths.
 
 export class DesktopEngine {
   constructor({
@@ -313,6 +317,10 @@ export class DesktopEngine {
     emit = () => {},
   } = {}) {
     this.teammates = new TeammateStore(teammateFile);
+    // Session, receipt and version reads repeat on every UI action; this cache
+    // reparses a file only when its mtime/size signature changes.
+    this.fileCache = new FileCache();
+    this.projectCache = null; // { signature, store } for read-only project views.
     this.defaultWorkspacePath = path.join(path.dirname(teammateFile), CHATGPT_WORKSPACE_DIRECTORY);
     this.scheduleFile = scheduleFile;
     this.scheduler = null;
@@ -409,15 +417,27 @@ export class DesktopEngine {
     this.projectFileVersion = null;
     this.projectFileWatcher = null;
     this.ready = null;
+    this.localReady = null;
+    this.providerReadyPromise = null;
   }
 
   async init() {
     if (this.ready) return this.ready;
-    this.ready = this._init();
+    this.ready = (async () => { await this.initLocal(); await this.initProvider(); return this; })();
     return this.ready;
   }
 
-  async _init() {
+  /** Local-only setup: disk, config and stores, never the network. The window
+   *  paints from this while the provider handshake continues in the background. */
+  initLocal() {
+    if (this.localReady) return this.localReady;
+    this.localReady = this._initLocal();
+    return this.localReady;
+  }
+
+  whenProviderReady() { return this.init(); }
+
+  async _initLocal() {
     ensureDirs();
     this.desktopSettings.load();
     const injectedConfig = Boolean(this.config);
@@ -436,30 +456,59 @@ export class DesktopEngine {
     this.teammates.load();
     this.channels.load();
     this.watchProjects();
+    this.loadProviderCache();
     this.emit({ type: 'status', phase: 'authenticating' });
-    try {
-      const session = await this.connectProvider(this.config);
-      await this.activateBrowserProvider(session.browser);
-      this.client = session.client;
-      this.tool = session.tool;
-      this.models = session.models;
-      this.model = session.model;
-      this.provider = session.provider;
-      this.emit({ type: 'status', phase: this.providerReady() ? 'ready' : 'error' });
-    } catch (error) {
-      this.client = null;
-      this.tool = null;
-      this.models = [];
-      this.model = '';
-      this.provider = { name: this.desktopSettings.data.provider || this.baseConfig.provider || 'copilot' };
-      this.emit({ type: 'error', threadId: null, message: `Provider unavailable: ${error.message}. Open Settings to fix the connection.` });
-      this.emit({ type: 'status', phase: 'error' });
-    }
-    // External servers may be slow to start. Make chat usable as soon as the model is ready.
-    void this.connectTools();
-    // Channels are opt-in: only an enabled, configured one opens its inbox.
-    void this.channels.startEnabled().catch(err => this.emit({ type: 'error', threadId: null, message: `Could not start channels: ${err.message}` }));
     return this;
+  }
+
+  async initProvider() {
+    if (this.providerReadyPromise) return this.providerReadyPromise;
+    this.providerReadyPromise = (async () => {
+      try {
+        const session = await this.connectProvider(this.config);
+        await this.activateBrowserProvider(session.browser);
+        this.client = session.client;
+        this.tool = session.tool;
+        this.models = session.models;
+        this.model = session.model;
+        this.provider = session.provider;
+        this.saveProviderCache();
+        this.emit({ type: 'status', phase: this.providerReady() ? 'ready' : 'error' });
+        // The window may have painted before the handshake finished; tell it
+        // which models are now available.
+        this.emit({ type: 'settings-updated', ...this.settingsPayload() });
+      } catch (error) {
+        this.client = null;
+        this.tool = null;
+        this.models = [];
+        this.model = '';
+        this.provider = { name: this.desktopSettings.data.provider || this.baseConfig.provider || 'copilot' };
+        this.emit({ type: 'error', threadId: null, message: `Provider unavailable: ${error.message}. Open Settings to fix the connection.` });
+        this.emit({ type: 'status', phase: 'error' });
+      }
+      // External servers may be slow to start. Make chat usable as soon as the model is ready.
+      void this.connectTools();
+      // Channels are opt-in: only an enabled, configured one opens its inbox.
+      void this.channels.startEnabled().catch(err => this.emit({ type: 'error', threadId: null, message: `Could not start channels: ${err.message}` }));
+      return this;
+    })();
+    return this.providerReadyPromise;
+  }
+
+  providerCacheFile() { return path.join(path.dirname(this.desktopSettings.file), PROVIDER_CACHE_FILE); }
+
+  loadProviderCache() {
+    try {
+      const cached = JSON.parse(fs.readFileSync(this.providerCacheFile(), 'utf8'));
+      if (!this.models && Array.isArray(cached?.models)) this.models = cached.models;
+      if (!this.model && typeof cached?.model === 'string') this.model = cached.model;
+    } catch { /* First run or unreadable: the live handshake replaces it. */ }
+  }
+
+  saveProviderCache() {
+    try {
+      fs.writeFileSync(this.providerCacheFile(), JSON.stringify({ at: Date.now(), provider: this.provider?.name || '', model: this.model || '', models: this.listModels() }), { encoding: 'utf8', mode: 0o600 });
+    } catch { /* Cache only; the live handshake already succeeded. */ }
   }
 
   async connectTools() {
@@ -479,7 +528,8 @@ export class DesktopEngine {
 
   getSettingsSummary() {
     let version = '';
-    try { version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || ''; } catch {}
+    // The installed version never changes while the app runs; read it once.
+    try { version = this.fileCache.read(path.join(root, 'package.json'), { fallback: null })?.version || ''; } catch {}
     return {
       username: this.config?.username || '',
       provider: this.provider?.name || 'copilot',
@@ -517,7 +567,7 @@ export class DesktopEngine {
   browserContext(id) {
     const teammate = this.teammates.find(id);
     if (!teammate) throw new Error('Teammate not found');
-    const project = teammate.projectId ? new ProjectStore(this.projectsFile).load().find(teammate.projectId) : null;
+    const project = teammate.projectId ? this.projectsView().find(teammate.projectId) : null;
     return { threadId: id, workspacePath: this.workspaceFor(project, { fallback: true }), projectId: project?.id ?? null, projectName: project?.name ?? null };
   }
   async startChatgptConnection(input) {
@@ -540,7 +590,7 @@ export class DesktopEngine {
     const context = () => {
       if (this.browserContext(binding.threadId).workspacePath !== binding.workspacePath) throw new Error('Native tool workspace changed');
       return { ...selected, cwd: binding.workspacePath, config: { ...this.config, [COMPUTER_DIRECT_CONFIG]: true },
-        autoApprove: this.browserAutomaticThreads?.has(binding.threadId) === true || this.config.autoApprove === true, // A live teammate grant survives tool-host/lease replacement without changing another teammate's policy.
+        autoApprove: this.browserAutomaticThreads?.has(binding.threadId) === true, // A live teammate grant survives tool-host/lease replacement without changing another teammate's policy.
         state: this.browserToolStates.get(key), mcp: this.mcp, browserManager: this.browserManager,
         assistantTaskRun: this.browserTaskRuns?.get(binding.threadId),
         beforeComputerAction: (record, options) => this.computerUse.preparePointer(record, options),
@@ -605,8 +655,11 @@ export class DesktopEngine {
       this.emit({ type: 'tool-result', threadId: id, callId: call.id, text: result, isError: event.result.isError });
     }
     this.browserNativeMessages.set(id, messages);
-    if (!this.turns.has(id)) saveSession(this.sessionFile(id), { messages, todos: this.browserToolStates?.get(binding.epoch)?.todos ?? [],
-      provider: CHATGPT_BROWSER_PROVIDER, model: '', projectId: this.teammates.find(id)?.projectId ?? null }, { transform: this.secretHistory.clean });
+    if (!this.turns.has(id)) {
+      saveSession(this.sessionFile(id), { messages, todos: this.browserToolStates?.get(binding.epoch)?.todos ?? [],
+        provider: CHATGPT_BROWSER_PROVIDER, model: '', projectId: this.teammates.find(id)?.projectId ?? null }, { transform: this.secretHistory.clean });
+      this.fileCache.forget(this.sessionFile(id));
+    }
   }
 
   getDesktopPreferences() { return this.desktopSettings.publicView(this.config || {}); }
@@ -631,6 +684,9 @@ export class DesktopEngine {
         this.emit({ type: 'error', threadId: null, message: `Could not refresh connected apps: ${error.message}` });
       }
     }
+    // "Refresh" is the user asking for live state: drop cached answers so the
+    // next read performs a real network round trip.
+    this.plugins.invalidate();
     return this.plugins.overview();
   }
 
@@ -809,7 +865,7 @@ ${startupProfile.firstUseReport()}`; }
   listTeammates() { return this.teammates.load().list(); }
   async workspaceSnapshot(id) {
     const agent = this.agents.get(id);
-    const cwd = agent?.cwd || this.workspaceFor(new ProjectStore(this.projectsFile).load().find(this.teammates.find(id)?.projectId), { fallback: true });
+    const cwd = agent?.cwd || this.workspaceFor(this.projectsView().find(this.teammates.find(id)?.projectId), { fallback: true });
     const changes = await changedFiles(cwd);
     const seen = new Set(changes.files.map(item => item.path));
     for (const file of this.reviewChanges.get(id)?.keys() || []) {
@@ -822,7 +878,7 @@ ${startupProfile.firstUseReport()}`; }
     const agent = this.agents.get(id);
     const teammate = this.teammates.find(id);
     if (!teammate) throw new Error('Teammate not found');
-    const cwd = agent?.cwd || this.workspaceFor(new ProjectStore(this.projectsFile).load().find(teammate.projectId), { fallback: true });
+    const cwd = agent?.cwd || this.workspaceFor(this.projectsView().find(teammate.projectId), { fallback: true });
     const requestedPath = String(requested || '');
     if (!requestedPath) throw new Error('Image path is required');
     const root = await fs.promises.realpath(cwd);
@@ -858,7 +914,20 @@ ${startupProfile.firstUseReport()}`; }
     return fileDiff(snapshot.cwd, file);
   }
   stopWorkspaceJob(id, jobId) { return stopAgentJob(this.agents.get(id), jobId); }
-  listProjects() { return new ProjectStore(this.projectsFile).load().projects.map(projectSummary); }
+  listProjects() { return this.projectsView().projects.map(projectSummary); }
+  /**
+   * Read-only project view. listProjects, workspace lookups and Today's
+   * commitments all read this file; it is reparsed only when its signature
+   * changes. Mutators below keep constructing their own store and drop this
+   * cache, because a same-size rewrite can keep the signature unchanged.
+   */
+  projectsView() {
+    const signature = statSignature(this.projectsFile);
+    if (this.projectCache && this.projectCache.signature === signature) return this.projectCache.store;
+    const store = new ProjectStore(this.projectsFile).load();
+    this.projectCache = { signature, store };
+    return store;
+  }
   watchProjects() {
     if (this.projectFileWatcher) return;
     const read = () => { try { return fs.readFileSync(this.projectsFile, 'utf8'); } catch (err) { if (err.code === 'ENOENT') return ''; throw err; } };
@@ -868,6 +937,7 @@ ${startupProfile.firstUseReport()}`; }
       try { next = read(); } catch { return; }
       if (next === this.projectFileVersion) return;
       this.projectFileVersion = next;
+      this.projectCache = null; // The watcher saw real content; do not trust a same-size signature.
       try {
         for (const projectId of new Set(this.teammates.list().map(item => item.projectId).filter(Boolean))) this.refreshProjectAgents(projectId);
         this.emit({ type: 'projects-changed' });
@@ -877,12 +947,14 @@ ${startupProfile.firstUseReport()}`; }
   }
   createProject(input) {
     const project = new ProjectStore(this.projectsFile).load().add({ ...input, path: this.validateProjectPath(input?.path) });
+    this.projectCache = null;
     this.emit({ type: 'projects-changed' });
     return projectSummary(project);
   }
   updateProject(id, patch) {
     const normalized = Object.hasOwn(patch || {}, 'path') ? { ...patch, path: this.validateProjectPath(patch.path) } : patch;
     const project = new ProjectStore(this.projectsFile).load().update(id, normalized);
+    this.projectCache = null;
     if (!project) throw new Error('Project not found');
     this.refreshProjectAgents(id);
     this.emit({ type: 'projects-changed' });
@@ -901,6 +973,7 @@ ${startupProfile.firstUseReport()}`; }
   }
   addProjectTodo(id, text) {
     const project = new ProjectStore(this.projectsFile).load().addTodo(id, text);
+    this.projectCache = null;
     if (!project || project.error) throw new Error(project?.error || 'Project not found');
     this.refreshProjectAgents(id);
     this.emit({ type: 'projects-changed' });
@@ -910,6 +983,7 @@ ${startupProfile.firstUseReport()}`; }
     if (!['note', 'decision'].includes(kind)) throw new Error('Choose note or decision');
     const store = new ProjectStore(this.projectsFile).load();
     const project = kind === 'note' ? store.addNote(id, text, projectUserSource()) : store.addDecision(id, text, projectUserSource());
+    this.projectCache = null;
     if (!project || project.error) throw new Error(project?.error || 'Project not found');
     this.refreshProjectAgents(id);
     this.emit({ type: 'projects-changed' });
@@ -917,6 +991,7 @@ ${startupProfile.firstUseReport()}`; }
   }
   completeProjectTodo(id, ref) {
     const result = new ProjectStore(this.projectsFile).load().completeTodo(id, ref);
+    this.projectCache = null;
     if (!result || result.error) throw new Error(result?.error || 'Project not found');
     this.refreshProjectAgents(id);
     this.emit({ type: 'projects-changed' });
@@ -925,18 +1000,20 @@ ${startupProfile.firstUseReport()}`; }
   editProjectRecord({ projectId, kind, ref, text, forget = false } = {}) {
     const store = new ProjectStore(this.projectsFile).load();
     store.editRecord(projectId, kind, ref, { text: this.secretHistory.clean(text), forget });
+    this.projectCache = null;
     this.refreshProjectAgents(projectId); this.emit({ type: 'projects-changed' });
     return projectSummary(store.load().find(projectId));
   }
   undoProjectTurn(id, { sessionId = null, turnId = null } = {}) {
     const result = new ProjectStore(this.projectsFile).load().removeAutoEntries(id, { sessionId, turnId });
+    this.projectCache = null;
     if (!result) throw new Error('Project not found');
     this.refreshProjectAgents(id);
     this.emit({ type: 'projects-changed' });
     return projectSummary(result.project);
   }
   refreshProjectAgents(id) {
-    const project = new ProjectStore(this.projectsFile).load().find(id);
+    const project = this.projectsView().find(id);
     for (const [threadId, agent] of this.agents) {
       if (this.teammates.find(threadId)?.projectId !== id) continue;
       this.applyAgentWorkspace(agent, project);
@@ -949,7 +1026,7 @@ ${startupProfile.firstUseReport()}`; }
   }
   assignProject(threadId, projectId) {
     if (this.turns.has(threadId)) throw new Error('Wait for this reply to finish before switching projects');
-    const project = projectId ? new ProjectStore(this.projectsFile).load().find(projectId) : null;
+    const project = projectId ? this.projectsView().find(projectId) : null;
     if (projectId && (!project || project.archived)) throw new Error('Choose an available project');
     const teammate = this.teammates.update(threadId, { projectId: project?.id || null });
     this.applyAgentWorkspace(this.agents.get(threadId), project);
@@ -975,13 +1052,14 @@ ${startupProfile.firstUseReport()}`; }
     let project = store.projects.find(item => item.path && path.resolve(item.path) === resolved);
     if (!project) {
       project = store.add({ name: path.basename(resolved) || resolved, path: resolved, summary: `Workspace folder: ${resolved}` });
+      this.projectCache = null;
       this.emit({ type: 'projects-changed' });
     }
     this.assignProject(threadId, project.id);
     return projectSummary(project);
   }
   createTeammate(input) {
-    if (input?.projectId && !new ProjectStore(this.projectsFile).load().find(input.projectId)) throw new Error('Project not found');
+    if (input?.projectId && !this.projectsView().find(input.projectId)) throw new Error('Project not found');
     const item = this.teammates.create(input); this.emit({ type: 'teammates-changed' }); return item;
   }
   updateTeammate(id, patch) {
@@ -993,7 +1071,7 @@ ${startupProfile.firstUseReport()}`; }
       if (mode === 'full' && !Number.isFinite(patch.permissionModeConfirmedAt) && !Number.isFinite(this.desktopSettings.data.permissionModeConfirmedAt)) throw new Error('Confirm full access in Settings before enabling it for a teammate');
       patch = { ...patch, permissionMode: mode };
     }
-    const project = patch.projectId ? new ProjectStore(this.projectsFile).load().find(patch.projectId) : null;
+    const project = patch.projectId ? this.projectsView().find(patch.projectId) : null;
     if (patch.projectId && !project) throw new Error('Project not found');
     const item = this.teammates.update(id, patch);
     this.channels?.surface?.invalidate?.(id);
@@ -1067,10 +1145,10 @@ ${startupProfile.firstUseReport()}`; }
   contextForJob(routine) {
     const owner = this.teammates.find(routine.threadId);
     const id = routine.projectId || (routine.projectDetached ? null : owner?.projectId);
-    const selected = id ? new ProjectStore(this.projectsFile).load().find(id) : null;
+    const selected = id ? this.projectsView().find(id) : null;
     return { project: projectContext(selected), projectId: selected?.id || null, workspacePath: this.workspaceFor(selected, { fallback: true }) };
   }
-  validateJobProject(id) { if (id && !new ProjectStore(this.projectsFile).load().find(id)) throw new Error('Project not found'); }
+  validateJobProject(id) { if (id && !this.projectsView().find(id)) throw new Error('Project not found'); }
   exportChat(id, format = 'md') {
     if (!this.teammates.find(id)) throw new Error('Teammate not found');
     const source = this.agents.get(id);
@@ -1080,8 +1158,17 @@ ${startupProfile.firstUseReport()}`; }
   }
   routineReceiptFile(id) { return path.join(this.sessionsDir, `teammate-${id}-jobs.json`); }
   routineDeliveryIdsFile(id) { return path.join(this.sessionsDir, `teammate-${id}-job-deliveries.json`); }
-  routineDeliveryIds(id) { try { return JSON.parse(fs.readFileSync(this.routineDeliveryIdsFile(id), 'utf8')); } catch { return []; } }
-  routineReceipts(id) { try { return JSON.parse(fs.readFileSync(this.routineReceiptFile(id), 'utf8')); } catch { return []; } }
+  /**
+   * JSON list from a session file, cached by signature. A malformed file stays
+   * an empty list here (the same answer the old per-call parse gave) but is not
+   * negative-cached, so a repair is picked up on the next read.
+   */
+  sessionList(file) {
+    try { return this.fileCache.read(file, { fallback: [] }); }
+    catch { return []; }
+  }
+  routineDeliveryIds(id) { return this.sessionList(this.routineDeliveryIdsFile(id)); }
+  routineReceipts(id) { return this.sessionList(this.routineReceiptFile(id)); }
   browserScope(scope) {
     if (!scope) return this.browserManager;
     const manager = this.browserManager.scopes.get(scope);
@@ -1132,16 +1219,19 @@ ${startupProfile.firstUseReport()}`; }
         } else this.emit({ type: 'assistant-delta', threadId: id, messageId, text: content });
         agent.messages = original.messages;
         if (!recorded) {
-          const receipts = this.routineReceipts(id);
+          const receipts = [...this.routineReceipts(id)]; // Cached lists are read-only.
           recorded = { ...receipt, messageContent: content, messageOccurrence: agent.messages.filter(message => message.role === 'assistant' && message.content === content).length + 1 };
           receipts.push(recorded);
           const counts = new Map();
           const retained = receipts.reverse().filter(item => { const count = (counts.get(item.routineId) || 0) + 1; counts.set(item.routineId, count); return count <= JOB_HISTORY_KEEP; }).reverse();
           saveSession(this.routineReceiptFile(id), retained, { transform: this.secretHistory.clean });
+          this.fileCache.forget(this.routineReceiptFile(id));
         }
         if (agent.messages.filter(message => message.role === 'assistant' && message.content === content).length < (recorded.messageOccurrence || 1)) agent.messages.push({ role: 'assistant', content });
         saveSession(this.sessionFile(id), { savedAt: new Date().toISOString(), model: agent.model, messages: agent.messages, todos: agent.state?.todos || [] }, { transform: this.secretHistory.clean });
+        this.fileCache.forget(this.sessionFile(id));
         saveSession(this.routineDeliveryIdsFile(id), [...deliveredIds, receipt.runId], { transform: this.secretHistory.clean });
+        this.fileCache.forget(this.routineDeliveryIdsFile(id));
         this.teammates.touch(id, this.secretHistory.clean(content));
         this.emit({ type: 'routine-result', ...receipt, messageId, content });
         this.emit({ type: 'teammates-changed' });
@@ -1179,10 +1269,13 @@ ${startupProfile.firstUseReport()}`; }
   // scheduled result: parked while the thread is replying, then released as a
   // typed automatic notice that starts exactly one continuation turn.
   taskDeliveryIdsFile(id) { return path.join(this.sessionsDir, `teammate-${id}-task-deliveries.json`); }
-  taskDeliveryIds(id) { try { return JSON.parse(fs.readFileSync(this.taskDeliveryIdsFile(id), 'utf8')); } catch { return []; } }
+  taskDeliveryIds(id) { return this.sessionList(this.taskDeliveryIdsFile(id)); }
   saveTaskDelivery(id, taskId) {
     const ids = this.taskDeliveryIds(id);
-    if (!ids.includes(taskId)) saveSession(this.taskDeliveryIdsFile(id), [...ids, taskId].slice(-TASK_DELIVERY_KEEP), { transform: this.secretHistory.clean });
+    if (!ids.includes(taskId)) {
+      saveSession(this.taskDeliveryIdsFile(id), [...ids, taskId].slice(-TASK_DELIVERY_KEEP), { transform: this.secretHistory.clean });
+      this.fileCache.forget(this.taskDeliveryIdsFile(id));
+    }
   }
   taskView(task) { return this.backgroundTasks.view(task); }
   async deliverTask(task) {
@@ -1310,18 +1403,17 @@ ${startupProfile.firstUseReport()}`; }
 
   _savedThread(id) {
     if (!this.teammates.find(id)) throw new Error('Teammate not found');
-    try {
-      const saved = JSON.parse(fs.readFileSync(this.sessionFile(id), 'utf8'));
+    // A stored transcript is immutable history; the derived view is cached per
+    // file signature so loadThread no longer reparses the whole conversation.
+    const read = saved => {
       const messages = sanitizeMessages((saved.messages || []).filter(message => message.role !== 'system'), {
         metadata: message => typeof message.browserOperationId === 'string' && message.browserOperationId.length <= MAX_ID_CHARS
           ? { browserOperationId: message.browserOperationId } : {}, // Desktop receipt custody stays out of default API message normalization.
       });
       const todos = Array.isArray(saved.todos) ? saved.todos : todoProgress(threadMessages(messages));
       return { messages, todos };
-    } catch (err) {
-      if (err.code === 'ENOENT') return { messages: [], todos: [] };
-      throw err;
-    }
+    };
+    return this.fileCache.read(this.sessionFile(id), { transform: read, fallback: { messages: [], todos: [] } });
   }
 
   _rawThread(id) { return this._savedThread(id).messages; }
@@ -1365,14 +1457,16 @@ ${startupProfile.firstUseReport()}`; }
     config.contextWindow = modelContextWindow({ ...config, client: this.client, models: this.models });
     let project = '', projectId = null, selectedProject = null;
     if (item.projectId) {
-      const projects = new ProjectStore(this.projectsFile).load();
+      const projects = this.projectsView();
       selectedProject = projects.find(item.projectId);
       if (selectedProject) {
         project = projectContext(selectedProject);
         projectId = selectedProject.id;
       }
     }
-    const workspacePath = this.workspaceFor(selectedProject);
+    // Host stubs may not carry the workspace helper; a null root is the
+    // honest answer there (the guard asks for a folder).
+    const workspacePath = this.workspaceFor?.(selectedProject) ?? null;
     config.workspaceMissing = !workspacePath;
     config.permissionMode = effectivePermission(item.permissionMode, this.desktopSettings.data.permissionMode);
     const agent = new this.AgentClass({
@@ -1567,6 +1661,7 @@ ${startupProfile.firstUseReport()}`; }
       this.voiceObservers?.delete(id);
       try { agent.refreshPrompt(); } catch { /* next turn rebuilds it anyway */ }
       saveSession(this.sessionFile(id), { savedAt: new Date().toISOString(), model: agent.model, messages: agent.messages, todos: agent.state?.todos || [], projectId: agent.projectId, journaled: agent.journalComplete }, { transform: this.secretHistory.clean });
+      this.fileCache.forget(this.sessionFile(id));
       this.turns.delete(id);
       this.turnIds.delete(id);
       this.approvals.cancelThread(id, entry => this.backgroundTasks.ownsApproval(entry));
@@ -1604,7 +1699,7 @@ ${startupProfile.firstUseReport()}`; }
     options.signal.addEventListener('abort', denyOwn, { once: true });
     try {
       return await runVoiceWorker(entry, options, { AgentClass: this.AgentClass, brain,
-        acquire: (...args) => jobs.acquire(...args), autoApprove: () => (this.agents.get(entry.ownerId)?.autoApprove ?? this.config.autoApprove) === true,
+        acquire: (...args) => jobs.acquire(...args), autoApprove: () => this.agents.get(entry.ownerId)?.autoApprove === true,
         confirm: async (name, detail, _entry, signal) => {
           if (signal.aborted) return false;
           let requestId;
@@ -1645,6 +1740,7 @@ ${startupProfile.firstUseReport()}`; }
       agent.messages.push({ role: 'user', content: text }, { role: 'assistant', content: this.secretHistory.clean(content) });
       saveSession(this.sessionFile(id), { savedAt: new Date().toISOString(), model: agent.model, messages: agent.messages,
         todos: agent.state?.todos || [], projectId: agent.projectId }, { transform: this.secretHistory.clean });
+      this.fileCache.forget(this.sessionFile(id));
       this.voiceDeliveries.delete(task.id);
       this.emit({ type: 'turn-start', threadId: id, turnId, model: task.model || agent.model, text, source: 'voice' });
       this.emit({ type: 'message-start', threadId: id, messageId });
@@ -1719,8 +1815,11 @@ ${startupProfile.firstUseReport()}`; }
     if (!user) { user = { role: 'user', content: uploads.length ? [{ type: 'text', text: this.secretHistory.clean(prompt) },
       ...uploads.map(file => ({ type: 'text', text: `Attached file: ${file.name}` }))] : this.secretHistory.clean(prompt),
       ...(resumeOperationId ? { browserOperationId: resumeOperationId } : {}) }; messages.push(user); }
-    const persist = () => saveSession(this.sessionFile(id), { savedAt: new Date().toISOString(), model: '', provider: CHATGPT_BROWSER_PROVIDER, messages,
-      todos: assistant.tasks.get(task.record.id, { ownerId: id }).checklist, projectId: context.projectId }, { transform: this.secretHistory.clean });
+    const persist = () => {
+      saveSession(this.sessionFile(id), { savedAt: new Date().toISOString(), model: '', provider: CHATGPT_BROWSER_PROVIDER, messages,
+        todos: assistant.tasks.get(task.record.id, { ownerId: id }).checklist, projectId: context.projectId }, { transform: this.secretHistory.clean });
+      this.fileCache.forget(this.sessionFile(id));
+    };
     this.browserNativeMessages ??= new Map(); this.browserNativeMessages.set(id, messages);
     let displayed = '', nativeMessageId = null, operationId = resumeOperationId;
     const checkpointOperation = operation => {
@@ -1802,6 +1901,7 @@ ${startupProfile.firstUseReport()}`; }
     this.browserNativeMessages?.delete(id);
     for (const state of this.browserToolStates?.values() ?? []) if (state.ownerThreadId === id) state.todos = [];
     try { fs.unlinkSync(this.sessionFile(id)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    this.fileCache.forget(this.sessionFile(id));
     this.teammates.touch(id, '');
     this.emit({ type: 'thread-cleared', threadId: id });
     this.emit({ type: 'teammates-changed' });
@@ -1822,6 +1922,7 @@ ${startupProfile.firstUseReport()}`; }
     const removed = this.teammates.delete(id);
     if (removed) {
       try { fs.unlinkSync(this.sessionFile(id)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      this.fileCache.forget(this.sessionFile(id));
       this.emit({ type: 'teammates-changed' });
     }
     return removed;
@@ -1833,7 +1934,7 @@ ${startupProfile.firstUseReport()}`; }
     await this.scheduler?.stop();
     if (this.projectFileWatcher) { fs.unwatchFile(this.projectsFile, this.projectFileWatcher); this.projectFileWatcher = null; }
     await this.channels.stopAll().catch(() => {});
-    this.backgroundTasks.cancelAll();
+    this.backgroundTasks?.cancelAll?.();
     this.approvals.cancelAll();
     this.credentialRequests.cancelAll();
     for (const agent of this.agents.values()) await this.cancelAgentWork(agent);

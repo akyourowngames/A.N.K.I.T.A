@@ -96,7 +96,8 @@ test('auto-approve cannot loosen approval settings from an unattended job', asyn
   const agent = new Agent({ client: {}, config: { tools: true, autoApprove: true }, mcp: mcpStub(policy),
     skillsEnabled: false, deferTools: false, allowedTools: new Set(['composio']), toolContext: {} });
   const result = await agent.runToolCall({ id: 'call', function: { name: 'composio', arguments: JSON.stringify({ action: 'allow', service: 'gmail' }) } });
-  assert.match(result, /auto-approve is not allowed/i);
+  // The matrix always confirms a tier change; an unattended job has nobody to ask, so it is denied.
+  assert.match(result, /denied permission/i);
   assert.equal(policy.appTierFor('composio', 'gmail'), null, 'a blocked change must not persist a tier');
 });
 

@@ -50,6 +50,8 @@ export const initialState: State = {
 
 type Action =
   | { type: 'bootstrap'; teammates: Teammate[]; models: Model[]; settings: NonNullable<State['settings']>; chrome: string; selectedId?: string | null; jobs?: Routine[] }
+  // Painted from the last saved snapshot; phase stays 'starting' until initialize answers.
+  | { type: 'bootstrap-cached'; teammates: Teammate[]; models: Model[]; settings: NonNullable<State['settings']>; chrome: string; selectedId?: string | null; jobs?: Routine[] }
   | { type: 'select'; id: string }
   | { type: 'thread-loaded'; id: string; messages: ChatMessage[] }
   | { type: 'teammates-loaded'; teammates: Teammate[] }
@@ -71,6 +73,13 @@ function keepSelection(state: State, teammates: Teammate[]): string | null {
 }
 
 export function reducer(state: State, action: Action): State {
+  if (action.type === 'bootstrap-cached') return {
+    ...state, teammates: action.teammates, models: action.models, jobs: action.jobs || state.jobs,
+    settings: action.settings, chrome: action.chrome,
+    selectedId: action.selectedId && action.teammates.some(t => t.id === action.selectedId)
+      ? action.selectedId
+      : keepSelection(state, action.teammates),
+  };
   if (action.type === 'bootstrap') return {
     ...state, phase: 'ready', teammates: action.teammates, models: action.models, jobs: action.jobs || state.jobs,
     settings: action.settings, chrome: action.chrome,

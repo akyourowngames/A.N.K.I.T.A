@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { writeTextFile } from '../../tools/shared/_shared.mjs';
 import { redactValue } from '../../src/security/secret-scrubber.mjs';
+import { statSignature } from './file-cache.mjs';
 
 const defaults = () => ({ version: 1, teammates: [
   { id: 'chief', name: 'Chief', color: '#b9a27c', emoji: '✦', persona: 'Coordinate the work. Be clear, decisive, and thoughtful.', projectId: null, model: null, permissionMode: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), lastMessage: '', lastMessageAt: null },
@@ -25,9 +26,16 @@ export class TeammateStore {
   constructor(file) {
     this.file = file;
     this.data = defaults();
+    this.loadedSignature = undefined; // undefined means "never read"; null means "file was missing".
   }
 
   load() {
+    // A stat is much cheaper than a parse and this file is read on nearly every
+    // UI action. Mutators still call load() first, so a write caused by another
+    // process is read before it can be overwritten (mtime/size changes).
+    const signature = statSignature(this.file);
+    if (signature === this.loadedSignature) return this;
+    this.loadedSignature = signature;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       this.data = { version: 1, teammates: Array.isArray(parsed.teammates) ? parsed.teammates.filter(item => item && item.id) : [] };

@@ -458,6 +458,9 @@ export class Agent {
 
     this.model = config.model || null;
     this.useTools = config.tools;
+    // In-memory session grant only ("Always allow", CLI --yes, job grants).
+    // The retired AUTO_APPROVE env var never reaches this; the permission-mode
+    // matrix consumes the grant through effectiveMode().
     this.autoApprove = config.autoApprove === true;
     this.workspacePath = workspacePath;
     this.cwd = workspacePath || process.cwd();
@@ -639,6 +642,12 @@ export class Agent {
     this.projectId = this.project ? id || null : null;
     this.projectSource = this.projectId ? 'explicit' : 'none';
     this.workspacePath = workspacePath;
+    // Picking a folder (even without a project record) IS choosing the
+    // workspace, so the "no folder selected" guard must lift with it.
+    if (workspacePath) {
+      if (this.config) this.config.workspaceMissing = false;
+      if (this.toolContext) this.toolContext.workspaceMissing = false;
+    }
     if (this.projectId) {
       this.turnProjects?.add(this.projectId);
       this.state?.activatedTools?.add('project_memory');

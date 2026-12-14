@@ -1,7 +1,7 @@
 import { specs, get, needsApproval, isReadOnly, displayArgs } from '../../tools/index.mjs';
 import { NEEDS_WORKSPACE, WORKSPACE_TOOLS } from './workspace-tools.mjs';
 import { permissionDecision } from './permission-policy.mjs';
-import { permissionModeOf } from '../../desktop/shared/permissions.mjs';
+import { effectiveMode } from '../../desktop/shared/permissions.mjs';
 import { DEFAULT_TOOL_OUTPUT_BYTES } from './config.mjs';
 import { capOutput } from '../../tools/shared/_shared.mjs';
 import { redactText, configuredSecrets } from './redact.mjs';
@@ -53,7 +53,6 @@ const JOB_STOP_WAIT_MS = 5000; // Milliseconds/owned job termination before nati
 const NATIVE_IMAGE_LIMIT_NOTICE = 'Omitted visual state is unavailable: the image limit for this tool result was reached. Do not infer the undelivered image contents.';
 const NATIVE_IMAGE_INVALID_NOTICE = 'Omitted visual state is unavailable: image data failed format or size validation. Do not infer the undelivered image contents.';
 const stoppingJobs = new WeakMap(); // Shared workflow hosts terminate each owned child only once concurrently.
-const automaticApproval = ctx => ctx.autoApprove === undefined ? ctx.config.autoApprove === true : ctx.autoApprove === true; // Current host policy wins over an older config snapshot.
 const textResult = text => ({ content: [{ type: 'text', text: String(text) }], isError: isToolFailure(String(text)) || text === CANCELLED || text === DENIED });
 function nativeProjection(result, budget, targets = null) {
   const images = [], omissions = new Set();
@@ -223,11 +222,12 @@ export class ToolHost {
       return deniedTier(decision, mcp, name);
     }
     if (direct) mcp.recordTierDecision?.(name, 'allowed');
-    // Tier 2 is "always ask": AUTO_APPROVE and full access may satisfy tier 1
-    // ("ask once"), but a tier-2 action (send, delete, publish, a locked-down
-    // app's writes) asks every time unless the user explicitly allowed that
-    // exact action or app, which resolves to tier 0 instead.
-    const automatic = (automaticApproval(ctx) || permissionModeOf(ctx) === 'full') && decision?.tier !== TIER_ALWAYS;
+    // The session grant ("Always allow", CLI --yes) and full access may satisfy
+    // tier 1 ("ask once"), but a tier-2 action (send, delete, publish, a
+    // locked-down app's writes) asks every time. An explicit ctx grant always
+    // wins over older config.
+    const grant = typeof ctx?.autoApprove === 'boolean' ? ctx.autoApprove : ctx?.config?.autoApprove === true;
+    const automatic = (grant || effectiveMode(ctx) === 'full') && decision?.tier !== TIER_ALWAYS;
     if (!direct && mcp.needsApproval(name, args) && !automatic) {
       const ok = await this.approve(name, mcp.approvalDetail(name, args), ctx.signal);
       mcp.recordTierDecision?.(name, ok === true ? 'allowed' : 'denied');
@@ -268,16 +268,12 @@ export class ToolHost {
       if (ctx.config.browserEvidenceRetention === true) state.browserEvidence = captureBrowserEvidence(state.browserEvidence, result, call.id);
       if (ctx.config.browserProgressTracking === true) state.browserProgress = recordBrowserProgress(state.browserProgress, result, { maxRepeats: MAX_REPEAT_CALLS });
     };
-    const legacyAuto = automaticApproval(ctx);
-    const mode = permissionModeOf(ctx);
+    const mode = effectiveMode(ctx);
     const decision = permissionDecision(ctx, tool.name, args);
     if (native ? needsApproval(tool.name, args, ctx) : runtimeToolFlag(tool, 'needsApproval', args, ctx) !== false) {
       const neverAuto = tool.neverAutoApprove?.(args, ctx) === true;
-      // A never-auto-approve call (loosening approval tiers) must not slip
-      // through AUTO_APPROVE either: unattended jobs carry auto-approve, and
-      // silently persisting a lower tier would weaken every later session.
-      if (neverAuto && (legacyAuto || mode === 'auto')) return textResult(`Error: ${tool.name} can change approval settings, which auto-approve is not allowed to do. Ask the user to run it interactively.`);
-      const automatic = legacyAuto || (decision === 'allow' && !neverAuto);
+      if (neverAuto && mode === 'auto') return textResult(`Error: ${tool.name} can change approval settings, which auto-approve is not allowed to do. Ask the user to run it interactively.`);
+      const automatic = decision === 'allow' && !neverAuto;
       const preview = tool.approval ? await tool.approval(args, ctx, ctx.ui) : null;
       const detail = redactText(typeof preview === 'string' && preview.trim() ? preview :
         `${tool.name}\n\n${JSON.stringify(displayArgs(tool.name, args, ctx), null, 2)}`, { secrets: configuredSecrets(process.env, ctx.config) });

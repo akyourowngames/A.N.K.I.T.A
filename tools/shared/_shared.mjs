@@ -149,6 +149,10 @@ export function readTextFile(p) {
  * Writes via a temp file in the same directory followed by a rename, so a
  * crash mid-write cannot leave a half-written file behind.
  */
+const RENAME_ATTEMPTS = 5; // Windows AV scanners briefly hold a just-written temp file open.
+const RENAME_RETRY_MS = 40; // ms between attempts; total wait stays far under a second.
+const sleepSync = ms => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* platforms without SAB fall through */ } };
+
 export function writeTextFile(p, text, eol = "\n") {
   const out = eol === "\r\n" ? text.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n") : text;
   const tmp = path.join(path.dirname(p), `.${path.basename(p)}.${randomUUID()}.tmp`);
@@ -163,7 +167,15 @@ export function writeTextFile(p, text, eol = "\n") {
     fs.writeFileSync(tmp, out, { flag: 'wx', mode });
     created = true;
     if (mode !== undefined) fs.chmodSync(tmp, mode);
-    fs.renameSync(tmp, p);
+    for (let attempt = 1; ; attempt += 1) {
+      try { fs.renameSync(tmp, p); break; }
+      catch (error) {
+        const transient = error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'EBUSY';
+        if (!transient || attempt >= RENAME_ATTEMPTS) throw error;
+        sleepSync(RENAME_RETRY_MS * attempt);
+      }
+    }
+    created = false;
   } finally {
     // Never fall back to a direct write: it follows symlinks and loses atomicity.
     if (created) { try { fs.unlinkSync(tmp); } catch {} }

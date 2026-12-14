@@ -4,6 +4,7 @@ import { Icon } from './Icons';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 import { ExtensionBrowserSetup } from './ExtensionBrowserSetup';
 import { BROWSER_CONNECTION } from '../../../browser-helper/control-protocol.mjs';
+import { PluginGridSkeleton } from './Skeleton';
 
 function BrowserMark({ mode }: { mode: 'isolated' | 'local' }) {
   return mode === 'isolated'
@@ -94,7 +95,7 @@ export function BrowserPluginsSection() {
     <div className="plugins-section-head"><h2 id="browser-plugins-heading">By Ankita team</h2></div>
     {error && <div className="plugins-alert" role="alert"><Icon name="alert" size={16} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss browser error"><Icon name="close" size={15} /></button></div>}
     {notice && <div className="plugins-notice" role="status"><Icon name="check" size={16} /><span>{notice}</span><button type="button" onClick={() => setNotice('')} aria-label="Dismiss browser notice"><Icon name="close" size={15} /></button></div>}
-    {!overview ? <div className="plugins-loading">Checking browsers…</div> : <div className="plugin-grid">{cards.map(item => <div className="plugin-row" key={item.mode}>
+    {!overview ? <PluginGridSkeleton label="Checking browsers" rows={2} /> : <div className="plugin-grid">{cards.map(item => <div className="plugin-row" key={item.mode}>
       <button type="button" className="plugin-row-main" onClick={() => setSelected(item.mode)} aria-label={`Configure ${item.name}`}><BrowserMark mode={item.mode} /><span className="plugin-row-copy"><strong>{item.name}</strong><small>{item.mode === 'isolated' ? 'Browse in a separate Chromium profile' : 'Browse with Chrome or your signed-in session'}</small></span></button>
       {item.enabled && <span className={`plugin-row-state ${item.ready ? '' : 'pending'}`}>{item.ready ? 'Ready' : 'Setup needed'}</span>}
       <button type="button" className="plugin-row-action" aria-label={item.enabled ? `Open ${item.name} options` : `Enable ${item.name}`} disabled={busy !== null} onClick={() => { setSelected(item.mode); if (!item.enabled) void act(item.mode, 'browserPluginSetEnabled', { mode: item.mode, enabled: true }); }}><Icon name={item.enabled ? 'arrowRight' : 'plus'} size={17} /></button>

@@ -10,10 +10,13 @@ import { isVoiceCheck, checkMessage } from '../helpers/voice-check.mjs';
 const CLI_URL = new URL('../../src/core/cli.mjs', import.meta.url).href;
 const CHILD_TIMEOUT_MS = 15000; // Test-only ceiling: no real microphone or cloud service is used.
 const BARGE_MODES = new Set(['latency', 'latency-mic-failure', 'latency-cancel', 'report-interruption']);
+// Modes that must not block on an approval prompt: the CLI --yes session grant replaces the retired AUTO_APPROVE env setting.
+const SESSION_GRANT_MODES = new Set(['narration', 'tail-cancel', 'parallel', 'end-running', 'clear-running', 'controls', ...BARGE_MODES]);
 async function runCli(t, mode) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-cli-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const runtime = path.join(directory, 'config');
+  const sessionGrant = SESSION_GRANT_MODES.has(mode);
   const file = path.join(directory, 'note.txt');
   const models = [];
   let emittedEmpty = false;
@@ -85,7 +88,7 @@ async function runCli(t, mode) {
     'VOICE_MODEL=voice-model', 'VOICE_CONTEXT_WINDOW=131072', `VOICE_API_BASE=${endpoint}`, 'BASETEN_API_KEY=fixture-planner',
     'STT_PROVIDER=sarvam', `SARVAM_API_KEY=${mode === 'probe' ? '' : 'fixture-speech'}`, 'TTS_PROVIDER=sarvam',
     'TOOL_PROVIDER=kilo', 'TOOL_MODEL=unwanted-tool-model', `TOOL_API_BASE=${endpoint}`,
-    `AUTO_APPROVE=${['narration', 'tail-cancel', 'parallel', 'end-running', 'clear-running', 'controls'].includes(mode) || BARGE_MODES.has(mode) ? 'on' : 'off'}`, `VOICE_BARGE_IN=${BARGE_MODES.has(mode) ? 'on' : 'off'}`, 'VOICE_HFP_ROUTING=off', 'MEMORY_CONSOLIDATION=off',
+    `VOICE_BARGE_IN=${BARGE_MODES.has(mode) ? 'on' : 'off'}`, 'VOICE_HFP_ROUTING=off', 'MEMORY_CONSOLIDATION=off',
     'VOICE_SPEECH_GAP_MS=5',
     'VOICE_JOB_SPEAK_MIN_INTERVAL_MS=1', // Fixture rate: exercise the result update without a real multi-second task.
     'EMBEDDINGS=off', 'PROJECT_AUTO_DETECT=off', 'PROJECT_WORK_CAPTURE=off', 'PROJECT_AUTO_MAINTENANCE=off',
@@ -105,7 +108,7 @@ async function runCli(t, mode) {
       }
       return fetchOriginal(url, options);
     };
-    process.argv = [process.execPath, ${JSON.stringify(harness)}, '--voice', '--plain', '--no-banner'];
+    process.argv = [process.execPath, ${JSON.stringify(harness)}, '--voice', '--plain', '--no-banner'${sessionGrant ? ", '--yes'" : ''}];
     // Capture the CLI's requested exit and allow test sockets to close naturally.
     // Immediate process.exit with mocked, zero-duration audio hits Node's Windows
     // libuv shutdown assertion; this harness tests the loop, not forced teardown.

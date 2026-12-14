@@ -38,8 +38,9 @@ test('actual CLI starts a background job, lists it, sends stdin, reads output an
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const childFile = path.join(cwd, 'echo.cjs');
   fs.writeFileSync(childFile, "process.stdin.setEncoding('utf8'); process.stdin.on('data', s=>{ console.log('ACK:'+s.trim()); if(s.includes('quit')) process.exit(0); }); console.log('READY');");
-  fs.writeFileSync(path.join(cwd, '.env'), `API_BASE=http://127.0.0.1:${server.address().port}/v1\nAPI_KEY=dummy\nMODEL=mock\nTOOLS=on\nAUTO_APPROVE=on\nMEMORY_CONSOLIDATION=off\nEMBEDDINGS=off\n`);
-  const child = spawn(process.execPath, [path.resolve('chat.mjs'), '--plain', '--no-banner'], { cwd, env: { ...process.env, CONFIG_DIR: cwd, NO_COLOR: '1' }, windowsHide: true });
+  fs.writeFileSync(path.join(cwd, '.env'), `API_BASE=http://127.0.0.1:${server.address().port}/v1\nAPI_KEY=dummy\nMODEL=mock\nTOOLS=on\nMEMORY_CONSOLIDATION=off\nEMBEDDINGS=off\n`);
+  // --yes is the explicit session grant (the AUTO_APPROVE env setting is retired).
+  const child = spawn(process.execPath, [path.resolve('chat.mjs'), '--plain', '--no-banner', '--yes'], { cwd, env: { ...process.env, CONFIG_DIR: cwd, NO_COLOR: '1' }, windowsHide: true });
   const childClosed = new Promise(resolve => child.once('close', resolve));
   let output = '', error = '';
   child.stdout.on('data', d => { output += d; });

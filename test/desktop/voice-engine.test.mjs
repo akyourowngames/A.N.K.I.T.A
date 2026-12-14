@@ -75,6 +75,9 @@ for (const preGranted of [false, true]) test(`voice file actions follow the owne
     return 'Both files saved.';
   } };
   const parent = h.engine.agentFor(h.id); parent.setProject('', null, h.directory); parent.autoApprove = preGranted;
+  // Ask mode so the Always grant itself is what the approval events prove.
+  if (parent.config) parent.config.permissionMode = 'ask';
+  if (parent.toolContext) parent.toolContext.permissionMode = 'ask';
   let requests = 0;
   const off = h.engine.onEvent(event => { if (event.type === 'approval-request') { requests++; h.engine.respondApproval(event.requestId, 'always'); } });
   t.after(off);

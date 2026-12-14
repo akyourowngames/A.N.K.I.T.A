@@ -59,13 +59,16 @@ const TIERS = {
   // cache and HMR socket, which surfaces as "WebSocket closed without opened"
   // and fails healthy tests. Heavy subprocess files run alone for the same
   // reason: their fixed deadlines expire under load.
+  // Units also run one file at a time: parallel files fight over shared temp
+  // paths and global config, and flakes move between runs, which reads exactly
+  // like a real regression. A serial tier finishes later and fails honestly.
   full: ({ browser, heavy, unit }) => [
-    { label: 'unit (parallel)', files: unit, parallel: true },
+    { label: 'unit (serial)', files: unit, parallel: false },
     { label: 'heavy (serial)', files: heavy, parallel: false },
     { label: 'browser (isolated)', files: browser, parallel: false, isolated: true },
   ],
   unit: ({ heavy, unit }) => [
-    { label: 'unit (parallel)', files: unit, parallel: true },
+    { label: 'unit (serial)', files: unit, parallel: false },
     { label: 'heavy (serial)', files: heavy, parallel: false },
   ],
   browser: ({ browser }) => [{ label: 'browser (serial)', files: browser, parallel: false }],
@@ -110,11 +113,14 @@ export function changedTests(base = 'origin/ankita') {
  * second file then fails with "WebSocket closed without opened". A fresh process
  * per file costs well under a second each and removes the interference entirely.
  */
+// Per-test deadline: a hung await must fail its file, not stall the whole tier.
+const TEST_TIMEOUT_MS = 180000;
+
 function runTier({ files, parallel, isolated = false }) {
   if (isolated) return runIsolated(files);
   return new Promise(resolve => {
     if (!files.length) return resolve({ code: 0, skipped: true });
-    const args = ['--test'];
+    const args = ['--test', `--test-timeout=${TEST_TIMEOUT_MS}`];
     if (!parallel) args.push('--test-concurrency=1');
     args.push(...files);
     const child = spawn(process.execPath, args, { cwd: ROOT, stdio: 'inherit' });
@@ -128,7 +134,7 @@ async function runIsolated(files) {
     const label = `[${index + 1}/${files.length}] ${file}`;
     const started = Date.now();
     const { code } = await new Promise(resolve => {
-      const child = spawn(process.execPath, ['--test', '--test-concurrency=1', file], { cwd: ROOT, stdio: 'inherit' });
+      const child = spawn(process.execPath, ['--test', `--test-timeout=${TEST_TIMEOUT_MS}`, '--test-concurrency=1', file], { cwd: ROOT, stdio: 'inherit' });
       child.on('exit', exit => resolve({ code: exit ?? 1 }));
     });
     const seconds = Math.round((Date.now() - started) / 1000);

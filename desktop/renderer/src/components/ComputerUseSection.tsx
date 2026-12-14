@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ComputerUseOverview } from '../../../shared/wire';
 import { COMPUTER_USE_ACTIONS, COMPUTER_USE_CHANGED, COMPUTER_USE_LABEL } from '../../../shared/computer-use.mjs';
 import { Icon } from './Icons';
+import { ComputerUseSkeleton } from './Skeleton';
 import './computer-use.css';
 
 export function ComputerUseSection() {
@@ -43,7 +44,7 @@ export function ComputerUseSection() {
         <div className="computer-use-title"><h2 id="computer-use-heading">{COMPUTER_USE_LABEL}</h2><p>Your desktop, with ANKITA</p></div>
         <span className="computer-use-status" data-connected={Boolean(overview?.connected)}><i aria-hidden="true" />{status}</span>
       </header>
-      {!overview ? <div className="computer-use-loading">Checking your computer…</div> : <>
+      {!overview ? <ComputerUseSkeleton /> : <>
         <div className="computer-use-body">
           <div className="computer-use-controls">
             <p className="computer-use-description">Ask ANKITA to open apps, type, and click on your current desktop.</p>

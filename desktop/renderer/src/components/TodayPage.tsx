@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { AssistantTask, AssistantToday, PersonalMemory, Routine, Teammate } from '../../../shared/wire';
 import { ASSISTANT_ACTIONS, ASSISTANT_CHANGED, ASSISTANT_ROUTINES_CHANGED, KNOWLEDGE_CHANGED, MEMORY_TEXT_LIMIT, RESUMABLE_TASK_STATES } from '../../../shared/assistant.mjs';
 import { describeCron, parseCron } from '../../../../src/automation/cron.mjs';
+import { CACHE_KEYS } from '../lib/cache-keys';
+import { invalidateCache } from '../lib/resource-cache';
+import { useCachedResource } from '../lib/useCachedResource';
 import { RoutineLibrary } from './RoutineLibrary';
 import { Icon } from './Icons';
+import { MemoryCardsSkeleton, TodaySkeleton } from './Skeleton';
 import './today.css';
 
 const REFRESH_DELAY_MS = 200; // Coalesce action receipts without repeatedly querying IPC for one step.
@@ -65,32 +69,31 @@ export function TodayPage({ teammates, sidebarOpen, onToggleSidebar, onOpenThrea
   teammates: Pick<Teammate, 'id' | 'name'>[]; sidebarOpen: boolean; onToggleSidebar: () => void;
   onOpenThread: (id: string) => void; onOpenJob: (job: Routine) => void; onAsk: (text: string) => void; onVoice: (id: string) => void;
 }) {
-  const [today, setToday] = useState<AssistantToday | null>(null), [facts, setFacts] = useState<PersonalMemory[]>([]);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [query, setQuery] = useState('');
   const [draft, setDraft] = useState<{ id?: string; text: string; kind: string; always: boolean; expectedUpdatedAt?: string } | null>(null);
   const [briefOpen, setBriefOpen] = useState(false), [briefCron, setBriefCron] = useState('daily 09:00');
   const [briefOwner, setBriefOwner] = useState(''), [briefError, setBriefError] = useState('');
   const [memoryFilter, setMemoryFilter] = useState('all');
   const [teachTask, setTeachTask] = useState<AssistantTask | null>(null);
-  const alive = useRef(true), revision = useRef(0);
 
-  const refresh = useCallback(async () => {
-    const current = ++revision.current;
-    try {
-      const snapshot = await window.ankita.invoke<AssistantToday>(ASSISTANT_ACTIONS.today);
-      if (!snapshot || !Array.isArray(snapshot.unfinished) || !Array.isArray(snapshot.recent) || !Array.isArray(snapshot.upcoming) || !Array.isArray(snapshot.memories) || !Array.isArray(snapshot.routines)) throw new Error(TODAY_UNAVAILABLE);
-      if (alive.current && revision.current === current) { setToday(snapshot); setFacts(snapshot.memories); setError(''); }
-    } catch (err) { if (alive.current && revision.current === current) setError(err instanceof Error ? err.message : String(err)); }
+  const loadToday = useCallback(async () => {
+    const snapshot = await window.ankita.invoke<AssistantToday>(ASSISTANT_ACTIONS.today);
+    if (!snapshot || !Array.isArray(snapshot.unfinished) || !Array.isArray(snapshot.recent) || !Array.isArray(snapshot.upcoming) || !Array.isArray(snapshot.memories) || !Array.isArray(snapshot.routines)) throw new Error(TODAY_UNAVAILABLE);
+    return snapshot;
   }, []);
 
+  // Stale-while-revalidate: a revisit paints the last snapshot instantly and
+  // revalidates; engine events invalidate it.
+  const { data: today, error: loadError, refresh } = useCachedResource<AssistantToday>(CACHE_KEYS.today, loadToday);
+
   useEffect(() => {
-    alive.current = true; void refresh(); let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const off = window.ankita.onEvent(event => {
       if (![ASSISTANT_CHANGED, KNOWLEDGE_CHANGED, ASSISTANT_ROUTINES_CHANGED, 'schedule-changed', 'routine-delivery-state', 'teammates-changed'].includes(event.type)) return;
-      clearTimeout(timer); timer = setTimeout(() => void refresh(), REFRESH_DELAY_MS);
+      clearTimeout(timer); timer = setTimeout(() => invalidateCache(CACHE_KEYS.today), REFRESH_DELAY_MS);
     });
-    return () => { alive.current = false; revision.current++; clearTimeout(timer); off(); };
-  }, [refresh]);
+    return () => { clearTimeout(timer); off(); };
+  }, []);
 
   const run = async (action: string, payload: unknown) => {
     setBusy(true); setError('');
@@ -132,7 +135,8 @@ export function TodayPage({ teammates, sidebarOpen, onToggleSidebar, onOpenThrea
     return type === 'desktop-memory-editor' ? 'Edited on desktop' : type.replaceAll(/[-_]/g, ' ');
   };
 
-  const shown = facts.filter(fact => (memoryFilter === 'all' || fact.kind === memoryFilter)
+  const facts: PersonalMemory[] | null = today?.memories ?? null;
+  const shown = (facts ?? []).filter(fact => (memoryFilter === 'all' || fact.kind === memoryFilter)
     && `${fact.text} ${fact.kind}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 
   const now = new Date();
@@ -163,8 +167,8 @@ export function TodayPage({ teammates, sidebarOpen, onToggleSidebar, onOpenThrea
         </div>
       </div>
 
-      {error && <p role="alert" className="today-error">{error}</p>}
-      {!today && !error && <p role="status" className="today-empty">Loading your day…</p>}
+      {(error || loadError) && <p role="alert" className="today-error">{error || loadError}</p>}
+      {!today && !error && !loadError && <TodaySkeleton />}
 
       {today && <>
         {/* Bento Overview: Briefing Card on left + 2x2 Stats Tiles on right */}
@@ -318,7 +322,7 @@ export function TodayPage({ teammates, sidebarOpen, onToggleSidebar, onOpenThrea
       <section className="today-knowledge" aria-label="Personal memory">
         <div className="today-section-heading">
           <div>
-            <h2>What Ankita remembers <span>{facts.length}</span></h2>
+            <h2>What Ankita remembers {facts ? <span>{facts.length}</span> : null}</h2>
             <p>Preferences, goals and commitments Ankita should keep in mind.</p>
           </div>
           <button onClick={() => setDraft({ ...EMPTY_MEMORY })}><Icon name="plus" size={14} /> Add memory</button>
@@ -343,9 +347,10 @@ export function TodayPage({ teammates, sidebarOpen, onToggleSidebar, onOpenThrea
           <div><button className="button-primary" disabled={busy || !draft.text.trim()}>Save memory</button><button type="button" onClick={() => setDraft(null)}>Cancel</button></div>
         </form>}
 
-        {!shown.length && <p className="today-empty">{query || memoryFilter !== 'all' ? 'No matching memories.' : 'No personal memories saved yet.'}</p>}
+        {facts === null ? (!error && !loadError && <MemoryCardsSkeleton />)
+          : !shown.length ? <p className="today-empty">{query || memoryFilter !== 'all' ? 'No matching memories.' : 'No personal memories saved yet.'}</p> : null}
 
-        <div className="today-memories">
+        {shown.length > 0 && <div className="today-memories">
           {shown.map(fact => <article className="today-memory-card" key={fact.id}>
             <div className="today-memory-card-head">
               <span className={`today-kind today-kind-${fact.kind}`}>{MEMORY_KIND_LABELS[fact.kind] || fact.kind}</span>
@@ -367,7 +372,7 @@ export function TodayPage({ teammates, sidebarOpen, onToggleSidebar, onOpenThrea
               </div>
             </div>
           </article>)}
-        </div>
+        </div>}
       </section>
     </div>
   </main>;

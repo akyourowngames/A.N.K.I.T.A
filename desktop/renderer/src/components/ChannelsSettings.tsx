@@ -4,6 +4,7 @@ import { channelDraft, channelPatch, CHANNEL_FORM_SECTIONS, CAPABILITY_LABELS } 
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 import { Icon } from './Icons';
 import { StatusPill } from './StatusPill';
+import { SettingsRowsSkeleton } from './Skeleton';
 import './channels-settings.css';
 
 type Draft = Record<string, string | boolean>;
@@ -120,7 +121,9 @@ export function ChannelsSettings({ teammates }: { teammates: Teammate[] }) {
 
   return <div className="settings-content channels-settings">
     <div className="settings-heading"><span className="settings-heading-icon"><Icon name="broadcast" size={20} /></span><h1 id="settings-title">Channels</h1><p>Talk to Ankita from the chat apps you already use.</p></div>
-    {!view || !current || !draft ? <div className="settings-loading">{notice ? <><p role="alert">{notice.text}</p><button type="button" className="settings-secondary" onClick={() => { setNotice(null); setRefresh(value => value + 1); }}>Try again</button></> : 'Loading channels…'}</div> : <>
+    {!view || !current || !draft ? (notice
+      ? <div className="settings-loading"><p role="alert">{notice.text}</p><button type="button" className="settings-secondary" onClick={() => { setNotice(null); setRefresh(value => value + 1); }}>Try again</button></div>
+      : <SettingsRowsSkeleton label="Loading channels" rows={2} />) : <>
       {view.doctor?.error && <p className="channel-error" role="alert">{view.doctor.error}</p>}
       <div className="channels-picker" role="tablist" aria-label="Messaging channels" ref={tabs}>
         {Object.entries(view.channels).map(([id, settings]) => <button type="button" key={id} role="tab" id={`channel-tab-${id}`} aria-controls={`channel-panel-${id}`} aria-selected={id === selected} tabIndex={id === selected ? 0 : -1} disabled={Boolean(busy)}

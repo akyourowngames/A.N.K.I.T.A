@@ -102,7 +102,7 @@ test('desktop skill toggles update live chats and survive restart', async t => {
   assert.match(restored.agentFor(restored.listTeammates()[0].id).messages[0].content, /commit-review:/);
 });
 
-test('desktop chats without a project share one existing workspace folder', async t => {
+test('projectless chats get no silent folder; non-interactive work shares one', async t => {
   const file = temporaryStore(t);
   const directory = path.dirname(file);
   const options = {
@@ -115,14 +115,17 @@ test('desktop chats without a project share one existing workspace folder', asyn
   };
   const engine = new DesktopEngine(options);
   await engine.init();
-  const expected = engine.workspaceFor(null);
-  assert.equal(expected, fs.realpathSync(path.join(directory, 'chatgpt-workspace')));
-  assert.equal(fs.statSync(expected).isDirectory(), true, 'the projectless folder is created before use');
+  // An interactive chat must pick a folder; there is no silent scratch root.
+  assert.equal(engine.workspaceFor(null), null, 'a projectless chat has no workspace until one is chosen');
   const id = engine.listTeammates()[0].id;
-  assert.equal(engine.agentFor(id).cwd, expected, 'commands start in the projectless folder');
-  assert.equal(engine.contextForJob({ threadId: id }).workspacePath, expected, 'scheduled work uses the same folder');
+  assert.equal(engine.agentFor(id).cwd, process.cwd(), 'no silent scratch folder for a chat');
+  // Scheduled work is an explicit non-interactive surface and may use the app folder.
+  const shared = engine.workspaceFor(null, { fallback: true });
+  assert.equal(fs.realpathSync(shared), fs.realpathSync(path.join(directory, 'chatgpt-workspace')));
+  assert.equal(fs.statSync(shared).isDirectory(), true, 'the fallback folder is created on demand');
+  assert.equal(engine.contextForJob({ threadId: id }).workspacePath, shared, 'scheduled work uses the same shared folder');
   engine.assignProject(id, null);
-  assert.equal(engine.agentFor(id).cwd, expected, 'choosing No project returns to the predictable folder');
+  assert.equal(engine.workspaceFor(null), null, 'choosing No project keeps the silent-fallback rule');
 });
 
 test('desktop engine streams a turn, persists the thread, and restores it', async t => {

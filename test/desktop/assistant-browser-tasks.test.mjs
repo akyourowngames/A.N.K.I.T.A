@@ -79,7 +79,9 @@ test('browser recovery continues only its saved native operation and preserves o
   const { engine, browser } = fixture(t); await engine.init();
   const teammate = engine.createTeammate({ name: 'Recovery task owner' }), context = engine.browserContext(teammate.id);
   let sends = 0, resumes = 0;
-  engine.config.autoApprove = true;
+  // The session "Always allow" grant for this thread, exactly as the approval
+  // dialog records it; config.autoApprove is no longer a global bypass.
+  engine.browserAutomaticThreads = new Set([teammate.id]);
   const write = { id: 'first-write', name: 'write_file', arguments: { path: 'receipt.txt', content: 'Exactly one write.' } };
   browser.send = async input => {
     sends++; await input.onQueued({ id: 'interrupted-native-operation' });

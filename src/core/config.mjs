@@ -33,6 +33,8 @@ export const COMPOSIO_GRANTS_FILE = path.join(CONFIG_DIR, "composio-grants.json"
 export const DAEMON_LOG = path.join(CONFIG_DIR, "daemon.log");
 export const CHANNELS_FILE = path.join(CONFIG_DIR, CHANNEL_SETTINGS_FILE);
 export const DEFAULT_TOOL_OUTPUT_BYTES = 64 * 1024; // UTF-8 bytes/tool reply; shared by config and bounded observation formatting.
+export const AUTO_APPROVE_RETIRED_NOTICE = "AUTO_APPROVE is no longer read. Permission mode lives in app Settings (Ask / Auto / Full access); the CLI --yes flag grants the current session only.";
+let autoApproveNoticeShown = false; // One deprecation line per process, however many loadConfig calls happen.
 
 const DEFAULTS = {
   username: "user",
@@ -40,7 +42,6 @@ const DEFAULTS = {
   model: "",
   systemExtra: "",
   tools: true,
-  autoApprove: false,
   historyMessages: 40,
   temperature: null,
   maxTokens: 4096,
@@ -255,6 +256,12 @@ export function loadConfig(envPath = path.join(process.cwd(), ".env"), { globalE
 
   const channelConfig = channelRegistry.environment(pick);
   const personality = new PersonalityStore(personalityFile).load().view();
+  // AUTO_APPROVE is retired: approval policy is the permission-mode matrix.
+  // Say so once instead of silently ignoring a setting someone still relies on.
+  if (!autoApproveNoticeShown && process.env.AUTO_APPROVE !== undefined && process.env.AUTO_APPROVE !== "") {
+    autoApproveNoticeShown = true;
+    console.warn(AUTO_APPROVE_RETIRED_NOTICE);
+  }
   return {
     personality: personality.profile,
     personalityNotice: personality.notice,
@@ -269,7 +276,6 @@ export function loadConfig(envPath = path.join(process.cwd(), ".env"), { globalE
     model: pick("MODEL") || DEFAULTS.model,
     systemExtra: pick("SYSTEM_EXTRA") || DEFAULTS.systemExtra,
     tools: onOff(pick("TOOLS"), DEFAULTS.tools),
-    autoApprove: onOff(pick("AUTO_APPROVE"), DEFAULTS.autoApprove),
     historyMessages,
     historyLines: historyMessages,
     temperature: (() => {

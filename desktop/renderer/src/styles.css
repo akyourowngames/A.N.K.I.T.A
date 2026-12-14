@@ -316,6 +316,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .assistant-content { position: relative; flex: 1; min-width: 0; max-width: 730px; }
 .assistant-name { color: #d9d8d2; display: block; font-size: 11.5px; font-weight: 650; margin: 0 0 8px; }
 .markdown-body { color: #d8dad6; font-size: 13.5px; line-height: 1.68; overflow-wrap: anywhere; }
+/* Plain-text paint while the markdown chunk loads. */
+.markdown-fallback { white-space: pre-wrap; }
 .markdown-workspace-image { display: block; max-width: min(100%, 620px); max-height: 620px; margin: 12px 0; border: 1px solid var(--edge); border-radius: 9px; object-fit: contain; background: #151718; }
 .markdown-image-loading, .markdown-image-unavailable { display: inline-flex; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 7px; color: var(--text-dim); font-size: 11px; }
 .markdown-body > :first-child { margin-top: 0; }

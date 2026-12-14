@@ -47,8 +47,8 @@ const server = http.createServer(async (request, response) => {
   response.setHeader('content-type', 'text/html'); response.end(FORM);
 });
 await new Promise(resolve => server.listen(0, HOST, resolve)); base = `http://${HOST}:${server.address().port}`;
-new DesktopSettingsStore(path.join(configDirectory, 'desktop-settings.json')).update({ provider: 'custom', model: MODEL, customApiBase: `${base}/v1`, customApiKey: '', composioApiKey: '', username: 'Verification', profileSetupDone: true });
-fs.writeFileSync(path.join(configDirectory, 'config.env'), 'ALLOW_PRIVATE_HOSTS=1\nMEMORY_CONSOLIDATION=0\nAUTO_APPROVE=1\nBROWSER_RUNTIME_V2=1\n');
+new DesktopSettingsStore(path.join(configDirectory, 'desktop-settings.json')).update({ provider: 'custom', model: MODEL, customApiBase: `${base}/v1`, customApiKey: '', composioApiKey: '', username: 'Verification', profileSetupDone: true, permissionMode: 'full', permissionModeConfirmedAt: Date.now() });
+fs.writeFileSync(path.join(configDirectory, 'config.env'), 'ALLOW_PRIVATE_HOSTS=1\nMEMORY_CONSOLIDATION=0\nBROWSER_RUNTIME_V2=1\n');
 try {
   packageDirectory = option('--package-dir');
   if (!packageDirectory) await build({ targets: Platform.current().createTarget('dir'), publish: 'never', projectDir: ROOT,

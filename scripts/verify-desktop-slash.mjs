@@ -167,8 +167,8 @@ async function verifyNative() {
     await fs.writeFile(path.join(skillDirectory, 'SKILL.md'), `---\nname: ${FIXTURE.skill.skill}\ndescription: ${FIXTURE.skill.hint}\n---\nKeep this disposable fixture request editable until the user sends it.\n`);
     await new Promise(resolve => provider.listen(0, LOOPBACK_HOST, resolve));
     const apiBase = `http://${LOOPBACK_HOST}:${provider.address().port}/v1`;
-    await fs.writeFile(path.join(config, 'config.env'), `PROVIDER=custom\nAPI_BASE=${apiBase}\nMODEL=${FIXTURE.models[0].id}\nAUTO_APPROVE=off\nTOOLS=on\nMEMORY_CONSOLIDATION=off\n`);
-    await fs.writeFile(path.join(config, 'desktop-settings.json'), JSON.stringify({ version: 1, settings: { provider: 'custom', customApiBase: apiBase, model: FIXTURE.models[0].id, profileSetupDone: true, username: 'Fixture', timeZone: 'UTC' } }));
+    await fs.writeFile(path.join(config, 'config.env'), `PROVIDER=custom\nAPI_BASE=${apiBase}\nMODEL=${FIXTURE.models[0].id}\nTOOLS=on\nMEMORY_CONSOLIDATION=off\n`);
+    await fs.writeFile(path.join(config, 'desktop-settings.json'), JSON.stringify({ version: 1, settings: { provider: 'custom', customApiBase: apiBase, model: FIXTURE.models[0].id, profileSetupDone: true, username: 'Fixture', timeZone: 'UTC', permissionMode: 'full', permissionModeConfirmedAt: Date.now() } }));
     const entry = path.join(evidence, 'entry.mjs');
     await fs.writeFile(entry, "import { app } from 'electron';\napp.setPath('userData', process.env.ANKITA_SLASH_DATA);\napp.setVersion(process.env.ANKITA_SLASH_VERSION);\napp.whenReady().then(() => import(process.env.ANKITA_SLASH_MAIN)).catch(error => { console.error(error.stack); app.exit(1); });\n");
     const nativeEnv = { ...process.env, CONFIG_DIR: config, ANKITA_SLASH_DATA: appData, ANKITA_SLASH_VERSION: version, ANKITA_SLASH_MAIN: pathToFileURL(path.join(runtime, 'desktop/electron/main.mjs')).href, ANKITA_DESKTOP_DEV_URL: '' };

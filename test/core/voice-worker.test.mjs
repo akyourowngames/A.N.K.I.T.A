@@ -133,7 +133,7 @@ test('structured Git restores from a nested directory wait for another voice fil
   await broker.acquire('editor', await voiceCallResources({ name: 'write_file', arguments: { path: path.join(root, 'note.txt') } }, { cwd: root }));
   let started = false;
   const call = { id: 'restore', name: 'git', arguments: { action: 'restore', paths: ['../note.txt'] } };
-  const ctx = { cwd: nested, workspacePath: nested, config: { autoApprove: true }, state: { activatedTools: new Set() } };
+  const ctx = { cwd: nested, workspacePath: nested, autoApprove: true, state: { activatedTools: new Set() } }; // Session grant, not a config flag.
   const pending = (async () => { await broker.acquire('restore', await voiceCallResources(call, ctx)); started = true; return new ToolHost({ context: ctx }).execute(call); })();
   try {
     await new Promise(resolve => setTimeout(resolve, 40));

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DesktopMcpInstallResult, DesktopMcpOverview, DesktopMcpServer, McpCandidate, McpSearchResult } from '../../../shared/wire';
 import { Icon } from './Icons';
+import { McpGridSkeleton } from './Skeleton';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
 
 const QUERY_MAX = 100; // Matches the main-process search limit.
@@ -197,7 +198,7 @@ export function McpSection({ toolsRevision }: { toolsRevision: number }) {
 
     <section className="plugins-section mcp-section">
       <div className="plugins-section-head"><h2>Your servers</h2><span>{installed.length ? `${running} of ${installed.length} running` : 'Nothing configured yet'}</span></div>
-      {servers === null ? <div className="plugins-loading">Loading MCP servers…</div> : installed.length === 0
+      {servers === null ? <McpGridSkeleton label="Loading MCP servers" rows={3} /> : installed.length === 0
         ? <div className="plugins-empty"><Icon name="server" size={22} /><h2>No MCP servers yet</h2><p>Search the registry below, or add one with a command.</p></div>
         : <div className="mcp-grid">{installed.map(server => {
           const status = statusOf(server);

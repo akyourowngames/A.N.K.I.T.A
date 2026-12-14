@@ -14,6 +14,7 @@ import { cronFire, describeCron } from '../../src/automation/cron.mjs';
 import { CONFIG_DIR, STATE_FILE, SESSIONS_DIR } from '../../src/core/config.mjs';
 import { BACKGROUND_PERSONALITY_CONFIG } from '../../src/core/personality.mjs';
 import { SchedulerOwnership } from '../../src/automation/scheduler-ownership.mjs';
+import { statSignature } from './file-cache.mjs';
 import { writeTextFile } from '../../tools/shared/_shared.mjs';
 import { approval as browserDescription } from '../../tools/browser/browser.mjs';
 import { normalizeBrowserArgs } from '../../tools/browser/pending.mjs';
@@ -57,8 +58,13 @@ export class DesktopScheduler {
     dayAt(now(), this.timeZone); // Reject an invalid timezone before any work can fire.
     this.runs = new Map(); this.approvals = new Map(); this.nominal = new Map(); this.foregroundAvailable = true;
     this.ownership = ownership || new SchedulerOwnership(path.join(path.dirname(file), SCHEDULER_LOCK_FILENAME));
+    // Receipts are parsed on Today, the jobs panel and every retry tick. One
+    // directory scan is reused until the directory signature changes; the
+    // counters let tests prove no second scan happened.
+    this.receiptIndex = { built: false, signature: undefined, entries: [], scans: 0 };
+    this.storeSignature = undefined; // undefined means the routines file was never read by this scheduler.
     const adapter = Object.create(this.store);
-    adapter.load = () => this.store.load();
+    adapter.load = () => this.loadStore();
     adapter.dueRoutines = date => this.due(date);
     adapter.claimRoutine = (id, at) => this.store.updateRoutine(id, { lastRun: at, lastFireAt: this.nominal.get(id)?.toISOString(), runAt: null });
     // Desktop journals were previously never consolidated: the routine daemon
@@ -71,6 +77,56 @@ export class DesktopScheduler {
     });
     this.daemon = new Daemon({ store: adapter, config: engine.config || {}, client: engine.client, maxConcurrent: MAX_CONCURRENT_JOBS,
       now, tickMs, routinesOnly: true, consolidator: this.consolidator, routineExecutor: routine => this.execute(routine), routineSettled: () => this.changed(), log: () => {} });
+  }
+  /**
+   * Stat-guarded routines read. The daemon ticks every 20 s and the jobs panel
+   * lists on every change event, so a file that did not change is not reparsed.
+   * Mutators keep calling the store's own fresh load before writing.
+   */
+  loadStore() {
+    const signature = statSignature(this.store.file);
+    if (this.storeSignature !== undefined && signature === this.storeSignature) return this.store;
+    this.store.load();
+    this.storeSignature = signature;
+    return this.store;
+  }
+  /**
+   * Stat-guarded receipt scan. The signature covers every receipt file's
+   * `mtimeMs:size`, not just the directory: another process can rewrite a
+   * receipt (e.g. flip `delivered`) without moving the directory timestamp.
+   * Parsing happens only for files whose own signature changed.
+   */
+  receiptEntries() {
+    const files = fs.existsSync(this.directory)
+      ? fs.readdirSync(this.directory).filter(file => file.endsWith('.json')).sort()
+      : [];
+    const signatures = new Map(files.map(name => [name, statSignature(path.join(this.directory, name))]));
+    const signature = files.map(name => `${name}=${signatures.get(name) ?? 'missing'}`).join('|');
+    const index = this.receiptIndex;
+    if (index.built && index.signature === signature) return index.entries;
+    const previous = new Map((index.entries || []).map(entry => [entry.name, entry]));
+    const entries = [];
+    for (const name of files) {
+      const cached = previous.get(name);
+      if (cached && cached.signature !== undefined && cached.signature === signatures.get(name)) { entries.push(cached); continue; }
+      try { entries.push({ name, signature: signatures.get(name), data: JSON.parse(fs.readFileSync(path.join(this.directory, name), 'utf8')) }); }
+      catch { /* A half-written receipt is not a delivery. */ }
+    }
+    this.receiptIndex = { built: true, signature, entries, scans: index.scans + 1 };
+    return entries;
+  }
+  /** Counter for tests: how many directory scans the pending index performed. */
+  receiptIndexStats() { return { scans: this.receiptIndex.scans, receipts: this.receiptIndex.entries.length }; }
+  /**
+   * Keeps the index in step with a receipt this process just wrote. The file
+   * signature is refreshed too, so the next scan does not parse it again.
+   */
+  noteReceipt(name, data) {
+    const index = this.receiptIndex;
+    if (!index.built) return;
+    const entry = { name, signature: statSignature(path.join(this.directory, name)), data };
+    const at = index.entries.findIndex(item => item.name === name);
+    if (at < 0) index.entries.push(entry); else index.entries[at] = entry;
   }
   changed() { this.engine.emit({ type: 'schedule-changed', jobs: this.list() }); }
   owner(routine) {
@@ -128,7 +184,7 @@ export class DesktopScheduler {
   enable(id, enabled) { return this.update(id, { enabled }); }
   pauseAll() { for (const r of this.store.load().routines) this.store.updateRoutine(r.id, { enabled: false }); this.changed(); return this.list(); }
   list(threadId = null) {
-    this.store.load();
+    this.loadStore();
     return this.store.routines.map(routine => {
       const run = this.runs.get(routine.id), ownership = this.owner(routine);
       const next = routine.enabled ? cronFire(routine.cron, this.now(), this.timeZone) : null;
@@ -301,7 +357,7 @@ export class DesktopScheduler {
     const owner = this.owner(routine).owner;
     const heartbeat = routine.kind === 'heartbeat';
     const briefing = routine.assistantBriefing === true;
-    const config = { ...this.engine.config, agentName: owner?.name || this.engine.config.agentName, backgroundJob: true, [BACKGROUND_PERSONALITY_CONFIG]: true, backgroundExecutionPolicy: routine.executionPolicy, subagentsEnabled: false, systemExtra: [owner?.persona || '', ...(heartbeat ? [this.engine.config.briefingPrompt || '', HEARTBEAT_CARD_INSTRUCTIONS, heartbeatContext(routine, this.heartbeatOptions())] : []), briefing ? this.briefingContext() : ''].filter(Boolean).join('\n'), autoApprove: true, memoryConsolidation: false };
+    const config = { ...this.engine.config, agentName: owner?.name || this.engine.config.agentName, backgroundJob: true, [BACKGROUND_PERSONALITY_CONFIG]: true, backgroundExecutionPolicy: routine.executionPolicy, subagentsEnabled: false, systemExtra: [owner?.persona || '', ...(heartbeat ? [this.engine.config.briefingPrompt || '', HEARTBEAT_CARD_INSTRUCTIONS, heartbeatContext(routine, this.heartbeatOptions())] : []), briefing ? this.briefingContext() : ''].filter(Boolean).join('\n'), /* Internal grant for this unattended job, not a user setting. */ autoApprove: true, memoryConsolidation: false };
     const worker = new this.engine.AgentClass({ client: this.engine.client, tool: this.engine.tool, mcp: this.engine.mcp, config,
       ...this.engine.contextForJob?.(routine),
       browserManager: scope, browserThreadId: run.scope, skillsEnabled: true, deferTools: false,
@@ -431,7 +487,12 @@ export class DesktopScheduler {
       this.changed(); this.prune(routine.id);
     }
   }
-  writeRun(run, data) { fs.mkdirSync(this.directory, { recursive: true }); writeTextFile(path.join(this.directory, `${run.routineId}-${run.runId}.json`), JSON.stringify(this.transform(data), null, 2), '\n'); }
+  writeRun(run, data) {
+    fs.mkdirSync(this.directory, { recursive: true });
+    const name = `${run.routineId}-${run.runId}.json`, safe = this.transform(data);
+    writeTextFile(path.join(this.directory, name), JSON.stringify(safe, null, 2), '\n');
+    this.noteReceipt(name, safe);
+  }
   async deliver(receipt) {
     const routine = this.store.load().findRoutine(receipt.routineId);
     if (isLogOnlyTemplate(receipt) || isLogOnlyTemplate(routine)) {
@@ -473,28 +534,27 @@ export class DesktopScheduler {
 
   /** Receipts written but not yet posted, so the panel can show them early. */
   pendingDeliveries(threadId = null) {
-    if (!fs.existsSync(this.directory)) return [];
     const out = [];
-    for (const name of fs.readdirSync(this.directory).filter(file => file.endsWith('.json'))) {
-      try {
-        const receipt = JSON.parse(fs.readFileSync(path.join(this.directory, name), 'utf8'));
-        if (!receipt.delivered && receipt.runId && (!threadId || receipt.threadId === threadId)) {
-          out.push({ runId: receipt.runId, routineId: receipt.routineId, name: receipt.name, status: receipt.status, at: receipt.at, text: receipt.text });
-        }
-      } catch { /* A half-written receipt is not a delivery. */ }
+    for (const { data: receipt } of this.receiptEntries()) {
+      if (!receipt.delivered && receipt.runId && (!threadId || receipt.threadId === threadId)) {
+        out.push({ runId: receipt.runId, routineId: receipt.routineId, name: receipt.name, status: receipt.status, at: receipt.at, text: receipt.text });
+      }
     }
     return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   }
   async retryDeliveries() {
-    if (!fs.existsSync(this.directory)) return;
-    for (const name of fs.readdirSync(this.directory).filter(file => file.endsWith('.json'))) {
-      try { const receipt = JSON.parse(fs.readFileSync(path.join(this.directory, name), 'utf8')); if (!receipt.delivered && receipt.runId) await this.deliver(receipt); } catch {}
+    for (const { data: receipt } of this.receiptEntries()) {
+      if (receipt.delivered || !receipt.runId) continue;
+      try { await this.deliver(receipt); } catch {}
     }
   }
   prune(id) {
-    const files = fs.readdirSync(this.directory).filter(name => name.startsWith(`${id}-`) && name.endsWith('.json'))
-      .map(name => ({ name, data: JSON.parse(fs.readFileSync(path.join(this.directory, name), 'utf8')) }))
-      .filter(file => file.data.delivered).sort((a, b) => b.data.at.localeCompare(a.data.at));
+    const prefix = `${id}-`;
+    const files = this.receiptEntries().filter(entry => entry.name.startsWith(prefix) && entry.data.delivered)
+      .sort((a, b) => String(b.data.at).localeCompare(String(a.data.at)));
     for (const file of files.slice(JOB_HISTORY_KEEP)) fs.unlinkSync(path.join(this.directory, file.name));
+    // Deletions do not always move the directory mtime inside one clock tick;
+    // rebuild the index the next time it is asked for receipts.
+    if (files.length > JOB_HISTORY_KEEP) this.receiptIndex.built = false;
   }
 }

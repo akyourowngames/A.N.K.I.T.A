@@ -228,7 +228,7 @@ test('real page Stop targets only the owned latest native user and never clicks 
 test('native ToolHost Stop terminates its real background command and waits for its final job state', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ankita-stop-command-'));
   const state = { activatedTools: new Set() };
-  const host = new ToolHost({ context: { cwd: directory, workspacePath: directory, state, config: { autoApprove: true }, allowedTools: new Set(['run_command']) } });
+  const host = new ToolHost({ context: { cwd: directory, workspacePath: directory, state, autoApprove: true, allowedTools: new Set(['run_command']) } }); // Session grant replaces the retired config flag.
   t.after(async () => { for (const job of state.jobs?.values() ?? []) if (!job.done) await killTree(job.child); fs.rmSync(directory, { recursive: true, force: true }); });
   const quote = value => process.platform === 'win32' ? "'" + value.replaceAll("'", "''") + "'" : "'" + value.replaceAll("'", "'\\''") + "'";
   const command = (process.platform === 'win32' ? '& ' : '') + quote(process.execPath) + ' -e ' + quote("process.stdout.write('owned command started'); setInterval(() => {}, 1000)");

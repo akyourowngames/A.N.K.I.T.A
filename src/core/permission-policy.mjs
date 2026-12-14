@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { permissionModeOf } from '../../desktop/shared/permissions.mjs';
+import { effectiveMode } from '../../desktop/shared/permissions.mjs';
 
 const WORKSPACE_WRITE_TOOLS = new Set(['write_file', 'edit_file', 'edit_lines', 'apply_patch', 'create_dir']);
 const DESTRUCTIVE_TOOLS = new Set(['delete_file', 'move_file']);
@@ -10,7 +10,7 @@ const ABSOLUTE_PATH = /(?:^|[\s"'=(,])((?:[A-Za-z]:[\\/]|\\\\|\/)[^\s"',;)]+)/g;
  * Read-only calls never reach this decision.
  */
 export function permissionDecision(ctx, tool, args = {}) {
-  const mode = permissionModeOf(ctx);
+  const mode = effectiveMode(ctx);
   if (mode === 'full') return 'allow';
   if (mode !== 'auto') return 'ask';
   if (DESTRUCTIVE_TOOLS.has(tool)) return 'ask';

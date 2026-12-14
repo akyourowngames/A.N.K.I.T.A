@@ -60,8 +60,8 @@ const server = http.createServer(async (request, response) => {
   response.writeHead(200, { 'content-type': 'text/html' }); response.end('<title>Scheduled form</title><form action="/publish"><label>Message <input name="message"></label><button>Publish</button></form>');
 });
 await new Promise(resolve => server.listen(0, HOST, resolve)); base = `http://${HOST}:${server.address().port}`;
-new DesktopSettingsStore(path.join(config, 'desktop-settings.json')).update({ provider: 'custom', model: MODEL, customApiBase: `${base}/v1`, customApiKey: '', composioApiKey: '', profileSetupDone: true, username: 'Verification', timeZone: 'UTC' });
-fs.writeFileSync(path.join(config, 'config.env'), 'ALLOW_PRIVATE_HOSTS=1\nMEMORY_CONSOLIDATION=0\nAUTO_APPROVE=1\n');
+new DesktopSettingsStore(path.join(config, 'desktop-settings.json')).update({ provider: 'custom', model: MODEL, customApiBase: `${base}/v1`, customApiKey: '', composioApiKey: '', profileSetupDone: true, username: 'Verification', timeZone: 'UTC', permissionMode: 'full', permissionModeConfirmedAt: Date.now() });
+fs.writeFileSync(path.join(config, 'config.env'), 'ALLOW_PRIVATE_HOSTS=1\nMEMORY_CONSOLIDATION=0\n');
 try {
   const packaged = process.argv.includes('--packaged');
   if (packaged) await build({ targets: Platform.current().createTarget('dir'), publish: 'never', projectDir: ROOT, config: { extends: path.join(ROOT, 'desktop/packaging/electron-builder.yml'), directories: { output: path.join(directory, 'package') }, electronDist: path.dirname(require('electron')), npmRebuild: false, win: { signAndEditExecutable: false }, afterPack: context => { appOutput = context.appOutDir; } } });

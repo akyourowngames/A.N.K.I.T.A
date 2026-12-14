@@ -215,7 +215,8 @@ export class Daemon {
   confirmOwner(toolName, detail) {
     const chatId = this.config.telegramChatId || this.ownerFallbackChat();
     if (this.bot && chatId) return this.confirmFrom(String(chatId), toolName, detail);
-    return Promise.resolve(this.config.autoApprove === true);
+    // Daemons never self-approve; routine work without a chat to ask is denied.
+    return Promise.resolve(false);
   }
 
   ownerFallbackChat() {
@@ -246,7 +247,7 @@ export class Daemon {
   async confirmFrom(chatId, toolName, detail) {
     if (this.stopping) return false;
     const key = String(chatId), agent = this.chatAgents.get(key);
-    if (this.config.autoApprove === true || agent?.autoApprove === true) return true;
+    if (agent?.autoApprove === true) return true; // The owner's "always" reply is this chat's session grant.
     const runtime = [...this.channelRuntimes.values()].find(candidate => [...candidate.activeJobs.values()].some(job => job.target === key)) || this.channelRuntime;
     if (!this.bot && !runtime.running) return false;
     const active = [...runtime.activeJobs.values()].find(job => job.target === key);
