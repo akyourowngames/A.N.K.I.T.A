@@ -190,7 +190,19 @@ async function runCli(t, mode) {
       if (firstDenied && prompts >= 2 && !secondAnswered) { secondAnswered = true; child.stdin.end('y\n/task\n/exit\n'); }
     } else if (!approval && stdout.includes('allow?')) { approval = true; child.stdin.write('y\n'); }
     if (mode !== 'mixed-approval' && !typed && (stdout.includes('leaving voice mode') || stdout.includes('VOICE_IO_PROBE') || stdout.includes('voice needs SARVAM_API_KEY'))) {
-      typed = true; child.stdin.end(`${mode === 'clear-running' ? '/clear\n' : ''}Say hello\n/task\n/exit\n`);
+      typed = true;
+      if (['end-running', 'clear-running'].includes(mode)) {
+        // These modes prove the background request completes AFTER voice ends;
+        // quitting before its done line would cancel it on a slow runner.
+        child.stdin.write(`${mode === 'clear-running' ? '/clear\n' : ''}Say hello\n`);
+        const started = Date.now();
+        const finish = () => /\[voice task [^\]]+\] done · Workspace kholo/.test(stdout) || Date.now() - started > 8000
+          ? child.stdin.end('/task\n/exit\n')
+          : setTimeout(finish, 50);
+        setTimeout(finish, 50);
+      } else {
+        child.stdin.end(`${mode === 'clear-running' ? '/clear\n' : ''}Say hello\n/task\n/exit\n`);
+      }
     }
   });
   child.stderr.on('data', data => { stderr += data; });
