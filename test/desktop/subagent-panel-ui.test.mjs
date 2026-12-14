@@ -99,7 +99,8 @@ test('a launched sub-agent opens the side panel, narrows chat and streams live w
   }));
   const messages = page.locator('.subagent-panel .subagent-messages');
   await messages.getByText('I found the parser guard.', { exact: true }).waitFor();
-  assert.match(await messages.innerText(), /Parent to agent[\s\S]*patched query parser[\s\S]*Agent to parent[\s\S]*parser guard/);
+  // Labels are uppercased by CSS, and innerText reflects text-transform.
+  assert.match(await messages.innerText(), /Parent to agent[\s\S]*patched query parser[\s\S]*Agent to parent[\s\S]*parser guard/i);
 
   await page.evaluate(delta => window.emitEvent(delta), event('subagent-delta', { subagentId: 'child-live', parentCallId: 'call-delegate', text: 'Reading the exploit notes…' }));
   await page.locator('.subagent-panel-output').filter({ hasText: 'Reading the exploit notes' }).waitFor();
