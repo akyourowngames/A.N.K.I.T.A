@@ -7,6 +7,28 @@ the tree but not yet packaged.
 
 ## Unreleased
 
+## 2.9.0 — 2026-12-14
+
+Community PRs in this release: verified-skill expansion (`#93`), approval-tiered
+Composio handling (`#94`) and 3–5 named custom providers (`#95`), all from
+[@flaviomartil](https://github.com/flaviomartil). The root changelog carries the
+full shoutout.
+
+### Ask about any window
+
+The island gains a mascot window picker. A transparent, sandboxed overlay opens
+on the display under the cursor; one click resolves the window under the pointer
+through a bounded Win32 lookup (with a whole-display fallback), hides, captures
+that display and crops it to the window with the new `window-bounds` math. The
+cropped shot arrives as the attachment of a prepared question in the ask-window
+surface, driven by a menu command and a typed wire event. The overlay ships as
+its own renderer entry, main-window placement now persists across restarts, the
+island plays three quiet synthesized cues while working tools run, companion
+drafts stay per thread, task steps that return a declared error settle instead
+of lingering as uncertain, and `run_command` resolves its workspace from `cwd`
+when the workspace path is unset. Covered by window-bounds, tool-sounds,
+island-wiring, task-phase and permission-mode tests.
+
 ### Call audio that follows the room
 
 The 2.8.0 speech floor of 800 was measured against a loud test tone, not a

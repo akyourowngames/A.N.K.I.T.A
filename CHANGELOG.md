@@ -5,7 +5,19 @@ All notable changes to Ankita are documented here. This project adheres to
 version in `package.json` (see [docs/guides/releasing.md](docs/guides/releasing.md)). A fuller,
 continuously updated narrative lives in [docs/reference/changelog.md](docs/reference/changelog.md).
 
-## [Unreleased]
+## [2.9.0] - 2026-12-14
+
+### 💛 Community shoutout
+
+A huge thank-you to the people who made this release better:
+
+- **Flávio Martil** ([@flaviomartil](https://github.com/flaviomartil)) — three community PRs landed for this release: more verified skills for the skill system ([#93](https://github.com/akyourowngames/A.N.K.I.T.A/pull/93)), safer and clearer Composio handling with approval tiers ([#94](https://github.com/akyourowngames/A.N.K.I.T.A/pull/94)), and support for 3–5 named custom providers instead of one `API_BASE` ([#95](https://github.com/akyourowngames/A.N.K.I.T.A/pull/95)). Thank you — each one came with tests and review fixes.
+- **Pradyumna Parida** ([@Pradyumna-red](https://github.com/Pradyumna-red)) — the [codebase-tour skill](skills/codebase-tour/SKILL.md), our first community skill ([#69](https://github.com/akyourowngames/A.N.K.I.T.A/pull/69)).
+- **NipunaRanasinghe** — the Awesome AI Agents badge on the README.
+
+If you want your work in the next shoutout, [contributions](CONTRIBUTING.md) of any size are welcome.
+
+- **Ask about any window from the island.** One click on the island arms a mascot picker: a transparent overlay names the window under the pointer (Win32 lookup with a whole-display fallback), the display is captured and cropped to that window, and the shot lands as the attachment of a fresh question — so “what is wrong with this?” works on any app. Window placement persists across restarts, the island plays three quiet work cues (key, page, save) while tools run, companion drafts stay per thread, and declared tool errors settle instead of lingering as uncertain.
 
 - **Calls hear quiet voices again.** The fixed speech bar raised in 2.8.0 (800) grew past a normal phone voice, so speaking on a call often reached the desktop and then stopped there. The gate now follows the room: quiet rooms open around 300, a steady fan or hum is learned instead of gated out, and speech has to stand clear of the tracked floor. The phone also shows a live mic meter under the call status and the desktop's listening/thinking/speaking stage, so "did my voice arrive?" is visible instead of guessed. Full audio errors reach the phone untorn (was cut to 24 characters). Live regression: a soft, moving voice now transcribes and runs a turn; a steady hum runs none; echoed replies still cannot start turns.
 
