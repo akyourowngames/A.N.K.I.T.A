@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
-  LOCK_GUARD_STALE_MS, LOCK_GUARD_SUFFIX, LOCK_GUARD_WAIT_MS, LOCK_STALE_MS, lockBusyCodes, withFileLock,
+  LOCK_GUARD_STALE_MS, LOCK_GUARD_SUFFIX, LOCK_GUARD_WAIT_MS, LOCK_HELD_RETRY_MS, LOCK_STALE_MS,
+  lockBusyCodes, lockGuardClaimPath, withFileLock,
 } from '../../src/memory/file-lock.mjs';
 
 /** How many processes contend in the multi-process tests. */
@@ -186,22 +187,74 @@ test('a guard is taken only from an owner that is gone', async t => {
   assert.equal(fs.existsSync(guard), false);
 });
 
-test('a held file is a skip, and a permission error is still an error', t => {
+test('a clearer acting on an old decision leaves the live guard that replaced the dead one', async t => {
+  const lock = lockIn(t, 'file-lock-late-'), guard = `${lock}${LOCK_GUARD_SUFFIX}`;
+  const dead = `${await deadPid()}:crashed`, live = `${process.pid}:took-over`;
+  fs.writeFileSync(guard, dead);
+  // Right after this caller has read the dead guard, another process clears it and a
+  // live owner creates a new one: the caller's decision is now about a guard that is gone.
+  const read = fs.readFileSync; t.after(() => { fs.readFileSync = read; });
+  let replaced = false;
+  fs.readFileSync = (target, ...rest) => {
+    const value = read(target, ...rest);
+    if (target === guard && !replaced) { replaced = true; fs.writeFileSync(guard, live); }
+    return value;
+  };
+  assert.equal(withFileLock(lock, () => 'ran'), undefined, 'the caller skips');
+  fs.readFileSync = read;
+  assert.equal(fs.readFileSync(guard, 'utf8'), live, 'the live guard is neither moved nor removed');
+  assert.equal(fs.existsSync(lockGuardClaimPath(guard, dead)), false, 'the claim on the dead guard is given back');
+});
+
+test('only the holder of the claim clears a dead guard, and a dead claim is expired', async t => {
+  const lock = lockIn(t, 'file-lock-claim-'), guard = `${lock}${LOCK_GUARD_SUFFIX}`;
+  const dead = `${await deadPid()}:crashed`, claim = lockGuardClaimPath(guard, dead);
+  fs.writeFileSync(guard, dead); fs.writeFileSync(claim, `${process.pid}:clearing`);
+  assert.equal(withFileLock(lock, () => 'ran'), undefined, 'another process is clearing this guard right now');
+  assert.equal(fs.readFileSync(guard, 'utf8'), dead, 'so this caller does not touch it');
+  age(claim, LOCK_GUARD_STALE_MS * 2);
+  assert.equal(withFileLock(lock, () => 'ran'), 'ran', 'a claim left by a process that died while clearing is expired');
+  assert.equal(fs.existsSync(guard), false);
+  assert.equal(fs.existsSync(claim), false);
+});
+
+test('a failed owner write leaves no lock and no guard behind', t => {
+  const lock = lockIn(t, 'file-lock-write-'), guard = `${lock}${LOCK_GUARD_SUFFIX}`;
+  const open = fs.openSync, write = fs.writeSync; t.after(() => { fs.openSync = open; fs.writeSync = write; });
+  for (const failing of [lock, guard]) {
+    let fdOfFailing;
+    fs.openSync = (target, flags) => { const fd = open(target, flags); if (target === failing) fdOfFailing = fd; return fd; };
+    fs.writeSync = (fd, ...rest) => { if (fd === fdOfFailing) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); return write(fd, ...rest); };
+    assert.throws(() => withFileLock(lock, () => 'ran'), { code: 'ENOSPC' });
+    fs.openSync = open; fs.writeSync = write;
+    assert.equal(fs.existsSync(lock), false, 'no ownerless lock is left for others to wait out');
+    assert.equal(fs.existsSync(guard), false, 'and no guard');
+  }
+  assert.equal(withFileLock(lock, () => 'ran'), 'ran', 'the next caller is not blocked');
+});
+
+test('a file Windows reports as held is retried, and a refusal that persists is an error', t => {
   const lock = lockIn(t, 'file-lock-codes-');
   const open = fs.openSync; t.after(() => { fs.openSync = open; });
-  const failWith = code => { fs.openSync = (target, flags) => { if (target === lock) throw Object.assign(new Error(code), { code }); return open(target, flags); }; };
-  for (const code of lockBusyCodes()) {
-    fs.openSync = open; fs.writeFileSync(lock, '');
-    failWith(code);
-    assert.equal(withFileLock(lock, () => 'ran'), undefined, `${code} on a file that exists means someone else has it`);
-    fs.openSync = open; fs.unlinkSync(lock);
+  const refuse = (code, times) => { let left = times; fs.openSync = (target, flags) => { if (target === lock && left-- > 0) throw Object.assign(new Error(code), { code }); return open(target, flags); }; };
+  // Empty on platforms where only EEXIST can mean "held".
+  for (const code of lockBusyCodes().filter(code => code !== 'EEXIST')) {
+    refuse(code, 2);
+    assert.equal(withFileLock(lock, () => 'ran'), 'ran', `${code} that clears is retried and the lock is taken`);
+    fs.openSync = open; fs.writeFileSync(lock, 'another-owner'); refuse(code, 2);
+    assert.equal(withFileLock(lock, () => 'ran'), undefined, `${code} that clears into EEXIST is a held lock`);
+    for (const exists of [true, false]) {
+      fs.openSync = open; if (!exists) fs.unlinkSync(lock);
+      refuse(code, Infinity);
+      const started = Date.now();
+      assert.throws(() => withFileLock(lock, () => 'ran'), { code }, `${code} that persists is a real error, file ${exists ? 'present' : 'absent'}`);
+      assert.ok(Date.now() - started >= LOCK_HELD_RETRY_MS, 'after it was retried');
+    }
   }
-  for (const code of ['EPERM', 'EACCES', 'EMFILE']) {
-    failWith(code);
-    assert.throws(() => withFileLock(lock, () => 'ran'), { code }, `${code} with no file there is a real error`);
-  }
+  refuse('EMFILE', Infinity);
+  assert.throws(() => withFileLock(lock, () => 'ran'), { code: 'EMFILE' }, 'any other open error is thrown at once');
   fs.openSync = open;
-  assert.equal(fs.existsSync(`${lock}${LOCK_GUARD_SUFFIX}`), false, 'the guard is released on both paths');
+  assert.equal(fs.existsSync(`${lock}${LOCK_GUARD_SUFFIX}`), false, 'the guard is released on every path');
   assert.deepEqual(lockBusyCodes('linux'), ['EEXIST']);
-  for (const code of ['EEXIST', 'EPERM', 'EBUSY']) assert.ok(lockBusyCodes('win32').includes(code), `${code} can mean a held file on Windows`);
+  for (const code of ['EEXIST', 'EPERM', 'EBUSY']) assert.ok(lockBusyCodes('win32').includes(code), `${code} can come from a held file on Windows`);
 });

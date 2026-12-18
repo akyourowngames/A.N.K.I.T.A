@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 /** A lock older than this (ms) is assumed to belong to a crashed writer. */
 export const LOCK_STALE_MS = 600000;
@@ -19,6 +19,13 @@ export const LOCK_GUARD_WAIT_MS = 100;
 const RETRY_PAUSE_MS = 2;
 
 /**
+ * How long (ms) an open that Windows refuses with a "held" code is retried. Nothing
+ * here keeps a lock or guard open for longer than a few syscalls, so a file that is
+ * delete-pending or being scanned is free again well within this.
+ */
+export const LOCK_HELD_RETRY_MS = 50;
+
+/**
  * A guard whose owner cannot be read (empty: the owner died between creating it
  * and writing its id) is cleared once it is older than this (ms).
  */
@@ -35,8 +42,11 @@ const EXISTS_CODE = "EEXIST";
  */
 const WINDOWS_HELD_CODES = Object.freeze(["EPERM", "EBUSY", "EACCES"]);
 
-/** How many times a Windows "held" answer is retried before it is read as a real error. */
-const WINDOWS_HELD_ATTEMPTS = 5;
+/** Suffix of the file that names the one process allowed to clear a given dead guard. */
+const GUARD_CLAIM_SUFFIX = ".claim";
+
+/** How many hex characters of the guard's content hash go into the claim's name. */
+const GUARD_CLAIM_HASH_LENGTH = 16;
 
 /** `process.kill(pid, 0)` answers this when no process has that id. */
 const NO_SUCH_PROCESS_CODE = "ESRCH";
@@ -44,9 +54,18 @@ const NO_SUCH_PROCESS_CODE = "ESRCH";
 /** Returned by `guarded` when the guard could not be taken, so it differs from any step result. */
 const GUARD_NOT_TAKEN = Symbol("guard not taken");
 
-/** The error codes that can mean "someone else has this file" on `platform`. */
+/**
+ * The error codes `openSync(file, "wx")` can answer on `platform` while someone
+ * else has the file. Only EEXIST is taken as proof of that; the others are retried.
+ */
 export function lockBusyCodes(platform = process.platform) {
   return platform === "win32" ? [EXISTS_CODE, ...WINDOWS_HELD_CODES] : [EXISTS_CODE];
+}
+
+/** The path of the claim for clearing a guard that holds `content`. */
+export function lockGuardClaimPath(guard, content) {
+  const name = createHash("sha256").update(content).digest("hex").slice(0, GUARD_CLAIM_HASH_LENGTH);
+  return `${guard}.${name}${GUARD_CLAIM_SUFFIX}`;
 }
 
 function pause(ms) {
@@ -56,6 +75,12 @@ function pause(ms) {
 function unlinkQuietly(file) {
   try {
     fs.unlinkSync(file);
+  } catch {}
+}
+
+function closeQuietly(fd) {
+  try {
+    fs.closeSync(fd);
   } catch {}
 }
 
@@ -91,33 +116,40 @@ function newOwner() {
 
 /**
  * Creates `file` exclusively. Returns the fd, or undefined when someone else has it.
- * On Windows a delete-pending or briefly scanned file clears in milliseconds, so
- * those answers are retried. If the file still does not exist after that, the
- * answer was a real permission problem and is thrown, not reported as contention.
+ * Only EEXIST means that. On Windows a delete-pending or briefly scanned file answers
+ * a "held" code instead; that clears in milliseconds, so the open is retried for
+ * LOCK_HELD_RETRY_MS and then settles as a create, as EEXIST, or as a permission
+ * problem that is thrown, whether or not the file exists.
  */
 function openExclusive(file) {
-  for (let attempt = 1; ; attempt += 1) {
+  const deadline = Date.now() + LOCK_HELD_RETRY_MS;
+  for (;;) {
     try {
       return fs.openSync(file, "wx");
     } catch (error) {
       if (error.code === EXISTS_CODE) return undefined;
-      if (!lockBusyCodes().includes(error.code)) throw error;
-      if (fs.existsSync(file)) return undefined;
-      if (attempt >= WINDOWS_HELD_ATTEMPTS) throw error;
+      if (!lockBusyCodes().includes(error.code) || Date.now() >= deadline) throw error;
       pause(RETRY_PAUSE_MS);
     }
   }
 }
 
-/** Creates `file` holding `owner`. Returns false when someone else has it. The fd is not kept. */
+/**
+ * Creates `file` holding `owner`. Returns false when someone else has it. The fd is
+ * not kept. If the owner cannot be written, the empty file is removed again, so a
+ * failed write does not leave an ownerless lock that others would have to wait out.
+ */
 function createOwned(file, owner) {
   const fd = openExclusive(file);
   if (fd === undefined) return false;
   try {
     fs.writeSync(fd, owner);
-  } finally {
-    fs.closeSync(fd);
+  } catch (error) {
+    closeQuietly(fd);
+    unlinkQuietly(file);
+    throw error;
   }
+  fs.closeSync(fd);
   return true;
 }
 
@@ -127,37 +159,49 @@ function removeIfOwned(file, owner) {
 }
 
 /**
- * Clears a guard whose owner is gone. A guard is never taken from a live process,
- * however long that process was paused: it is cleared only when its owner's pid no
- * longer exists, when it is older than LOCK_STALE_MS (a guard is held for
- * microseconds, so that is a reused pid), or when it names no owner and is older
- * than LOCK_GUARD_STALE_MS.
+ * Whether a guard holding `content`, last written `age` ms ago, belongs to an owner
+ * that is gone. A guard is never taken from a live process, however long that
+ * process was paused: its owner is gone only when its pid no longer exists, when
+ * the guard is older than LOCK_STALE_MS (a guard is held for microseconds, so that
+ * is a reused pid), or when it names no owner and is older than LOCK_GUARD_STALE_MS.
+ */
+function ownerIsGone(content, age) {
+  const pid = Number.parseInt(content, 10);
+  return Number.isInteger(pid) && pid > 0
+    ? !isAlive(pid) || age > LOCK_STALE_MS
+    : age > LOCK_GUARD_STALE_MS;
+}
+
+/**
+ * Clears a guard whose owner is gone, without ever moving or removing a live one.
  *
- * The removal is a rename to a unique name, so of several callers that reach the
- * same decision only one moves the file. What was moved is then compared with what
- * was judged: if another process replaced the guard in between, it is put back.
+ * Several callers can reach the same decision about the same dead guard. Only the
+ * one that creates the claim named after that guard's content may remove it. While
+ * it holds the claim nobody else can remove that guard, and a new guard can appear
+ * only once this one is gone, so the guard it re-reads under the claim is the guard
+ * it removes. A caller acting on an old decision finds different content, or a
+ * guard too young to be ownerless, and leaves it alone.
+ *
+ * A claim left by a process that died while clearing is removed once it is older
+ * than LOCK_GUARD_STALE_MS.
  */
 function clearDeadGuard(guard) {
   const seen = readQuietly(guard);
   const age = ageMs(guard);
-  if (seen === undefined || age === undefined) return;
-  const pid = Number.parseInt(seen, 10);
-  const gone = Number.isInteger(pid) && pid > 0
-    ? !isAlive(pid) || age > LOCK_STALE_MS
-    : age > LOCK_GUARD_STALE_MS;
-  if (!gone) return;
-  const aside = `${guard}.${randomUUID()}`;
-  try {
-    fs.renameSync(guard, aside);
-  } catch {
+  if (seen === undefined || age === undefined || !ownerIsGone(seen, age)) return;
+  const claim = lockGuardClaimPath(guard, seen);
+  if (!createOwned(claim, newOwner())) {
+    const claimAge = ageMs(claim);
+    if (claimAge !== undefined && claimAge > LOCK_GUARD_STALE_MS) unlinkQuietly(claim);
     return;
   }
-  if (readQuietly(aside) !== seen) {
-    try {
-      fs.linkSync(aside, guard);
-    } catch {}
+  try {
+    const now = readQuietly(guard);
+    const nowAge = ageMs(guard);
+    if (now === seen && nowAge !== undefined && ownerIsGone(now, nowAge)) unlinkQuietly(guard);
+  } finally {
+    unlinkQuietly(claim);
   }
-  unlinkQuietly(aside);
 }
 
 /**
