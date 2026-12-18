@@ -121,3 +121,23 @@ test('a busy guard blocks a takeover, and a guard left by a dead process is clea
   assert.equal(fs.existsSync(guard), false);
   assert.equal(withFileLock(lock, () => 'ran'), 'ran', 'the next caller proceeds');
 });
+
+test('a process that dies inside the guard only delays the next takeover', async t => {
+  const lock = lockIn(t, 'file-lock-died-'), guard = `${lock}${LOCK_GUARD_SUFFIX}`;
+  const moduleUrl = new URL('../../src/memory/file-lock.mjs', import.meta.url).href;
+  // The child exits from inside the guarded section: statSync on the lock path is
+  // only called there, so the guard is left behind exactly as a crash would leave it.
+  const code = `import fs from 'node:fs'; import { withFileLock } from ${JSON.stringify(moduleUrl)};
+    const lock = process.argv[1], stat = fs.statSync;
+    fs.statSync = (target, options) => { if (target === lock) process.exit(); return stat(target, options); };
+    withFileLock(lock, () => 'never runs');`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code, lock], { stdio: ['ignore', 'ignore', 'inherit'] });
+  await new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject); });
+  assert.equal(fs.existsSync(guard), true, 'the dead process left its guard behind');
+  assert.equal(fs.existsSync(lock), false, 'it never created the lock');
+  assert.equal(withFileLock(lock, () => 'ran'), undefined, 'a fresh guard is respected, so callers skip');
+  age(guard, LOCK_GUARD_STALE_MS * 2);
+  assert.equal(withFileLock(lock, () => 'ran'), undefined, 'the caller that clears the dead guard skips this round');
+  assert.equal(fs.existsSync(guard), false);
+  assert.equal(withFileLock(lock, () => 'ran'), 'ran', 'the next caller takes the lock');
+});
