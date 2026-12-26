@@ -71,7 +71,8 @@ test('desktop startup report uses the same live measurements', async () => {
   await api();
   const { DesktopEngine } = await import('../../desktop/electron/engine.mjs');
   assert.equal(typeof DesktopEngine.prototype.getStartupProfile, 'function');
-  assert.match(DesktopEngine.prototype.getStartupProfile.call({}), /Startup timings/);
+  const report = DesktopEngine.prototype.getStartupProfile.call({});
+  assert.match(report.map(segment => segment.text).join(''), /Startup timings.*\n.*[Ff]irst/s);
 });
 
 test('per-kind caps keep the slowest entry, reject typo kinds, and mark stale rows', async () => {
@@ -89,6 +90,22 @@ test('per-kind caps keep the slowest entry, reject typo kinds, and mark stale ro
   wall += 11 * 60 * 1000;
   assert.equal(profile.snapshot().find(record => record.name === 'slow-plugin')?.stale, true, 'age is visible, not silently dropped');
   assert.match(profile.format(), /slow-plugin.*stale/);
+});
+
+test('every row shows its age next to the duration and only stale rows are marked for dimming', async () => {
+  const { StartupProfile } = await api();
+  let now = 0, wall = 1000;
+  const profile = new StartupProfile({ now: () => now, wallNow: () => wall });
+  assert.deepEqual(profile.segments().map(segment => segment.stale), [false], 'an empty report has only its heading');
+  now = 30; profile.finish('plugin', 'old', 0, 'ready');
+  wall += 11 * 60 * 1000;
+  now = 5; profile.finish('skill', 'fresh', 0, 'ready');
+  assert.match(profile.format(), /plugin old 30\.0 ms, 11m ago \(ready; stale/);
+  assert.match(profile.format(), /skill fresh 5\.0 ms, just now \(ready;/);
+  const stale = profile.segments().filter(segment => segment.stale);
+  assert.equal(stale.length, 1);
+  assert.match(stale[0].text, /^plugin old /);
+  assert.equal(profile.segments().map(segment => segment.text).join(''), profile.format());
 });
 
 test('cold baselines sit next to warm timings and first tool calls get their own table', async () => {

@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { since } from '../memory/projects.mjs';
 
 const PROFILE_ENTRY_LIMIT = 256; // Global ceiling across every kind, so the whole report stays bounded.
 const PROFILE_PER_KIND_LIMIT = 32; // Default cap per kind; a new call site cannot eat the table before anyone notices.
@@ -55,10 +56,17 @@ export class StartupProfile {
     return [...this.records.values()].map(record => ({ ...record, stale: at - record.recordedAt > PROFILE_STALE_MS }))
       .sort((a, b) => b.durationMs - a.durationMs);
   }
-  format() {
+  /** The report in pieces, so a UI can dim the stale rows. Joined together they are format(). */
+  segments() {
+    const at = this.wallNow();
     const records = this.snapshot();
-    return `Startup timings (ms): ${records.length ? records.map(record => `${record.kind} ${record.name} ${record.durationMs.toFixed(PROFILE_DECIMALS)} ms (${record.status}${record.coldMs !== record.durationMs ? `; cold ${record.coldMs.toFixed(PROFILE_DECIMALS)} ms` : ''}${record.stale ? '; stale, refreshed after a reload' : ''}; ${record.kind === 'plugin' ? `/mcp disable ${record.name}` : 'Plugins → Skills → Disable'})`).join(' · ') : 'no components measured yet'}`;
+    const heading = { text: `Startup timings (ms): ${records.length ? '' : 'no components measured yet'}`, stale: false };
+    return [heading, ...records.flatMap((record, index) => [
+      ...(index ? [{ text: ' · ', stale: false }] : []),
+      { text: `${record.kind} ${record.name} ${record.durationMs.toFixed(PROFILE_DECIMALS)} ms, ${since(new Date(record.recordedAt).toISOString(), at)} (${record.status}${record.coldMs !== record.durationMs ? `; cold ${record.coldMs.toFixed(PROFILE_DECIMALS)} ms` : ''}${record.stale ? '; stale, refreshed after a reload' : ''}; ${record.kind === 'plugin' ? `/mcp disable ${record.name}` : 'Plugins → Skills → Disable'})`, stale: record.stale },
+    ])];
   }
+  format() { return this.segments().map(segment => segment.text).join(''); }
 }
 
 export const startupProfile = new StartupProfile();

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { DesktopSkill, DesktopSkillError } from '../../../shared/wire';
+import type { DesktopSkill, DesktopSkillError, StartupProfileSegment } from '../../../shared/wire';
 import { Icon } from './Icons';
 import { PluginGridSkeleton } from './Skeleton';
 import { cleanErrorMessage } from '../../../shared/error-notices.mjs';
@@ -11,7 +11,7 @@ export function SkillsSection() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
-  const [startup, setStartup] = useState('');
+  const [startup, setStartup] = useState<StartupProfileSegment[] | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -26,7 +26,7 @@ export function SkillsSection() {
 
   useEffect(() => {
     let active = true;
-    void window.ankita.invoke<string>('getStartupProfile').then(report => { if (active) setStartup(report); }).catch(cause => { if (active) setError(cleanErrorMessage(cause)); });
+    void window.ankita.invoke<StartupProfileSegment[]>('getStartupProfile').then(report => { if (active) setStartup(report); }).catch(cause => { if (active) setError(cleanErrorMessage(cause)); });
     return () => { active = false; };
   }, []);
 
@@ -56,7 +56,7 @@ export function SkillsSection() {
     {error && <div className="plugins-alert" role="alert"><Icon name="alert" size={16} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss error"><Icon name="close" size={15} /></button></div>}
     {failures.length > 0 && <div className="plugins-alert" role="alert"><Icon name="alert" size={16} /><span><strong>{failures.length === 1 ? '1 skill could not load.' : `${failures.length} skills could not load.`}</strong>{' '}{failures.map(item => `${item.name}: ${item.error}`).join(' · ')}{' '}Fix or reinstall the skill, then reopen this page.</span></div>}
     <div className="plugins-toolbar"><div className="plugins-tabs"><span className="skills-tab-label">Installed skills <small>{skills?.length || 0}</small></span></div><span className="plugins-connection live"><i />{enabledCount} enabled</span></div>
-    {startup && <details className="skill-detail-instructions"><summary>Startup timings</summary><p>{startup}</p><button type="button" onClick={() => { void window.ankita.invoke<string>('getStartupProfile').then(setStartup).catch(cause => setError(cleanErrorMessage(cause))); }}>Refresh timings</button></details>}
+    {startup && <details className="skill-detail-instructions"><summary>Startup timings</summary><p>{startup.map((segment, index) => <span key={index} className={segment.stale ? 'startup-timing-stale' : undefined}>{segment.text}</span>)}</p><button type="button" onClick={() => { void window.ankita.invoke<StartupProfileSegment[]>('getStartupProfile').then(setStartup).catch(cause => setError(cleanErrorMessage(cause))); }}>Refresh timings</button></details>}
     {skills === null && !error ? <PluginGridSkeleton label="Loading installed skills" rows={5} /> : skills?.length === 0 ? <div className="plugins-empty"><Icon name="file" size={22} /><h2>No skills installed</h2><p>Installed skills will appear here.</p></div> : <>
       <label className="plugins-search"><Icon name="search" size={18} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search installed skills" aria-label="Search installed skills" /></label>
       <section className="plugins-section"><div className="plugins-section-head"><h2>Your skills</h2><span>{enabledCount} of {skills?.length || 0} enabled</span></div>

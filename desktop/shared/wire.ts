@@ -15,6 +15,7 @@ export type Teammate = {
 export type Model = { id: string; name?: string; vendor?: string; context?: number; tools?: boolean };
 export type DesktopSkill = { name: string; description: string; suggestedTools: string; body: string; enabled: boolean };
 export type DesktopSkillError = { name: string; error: string };
+export type StartupProfileSegment = { text: string; stale: boolean };
 export type AssistantTask = { id: string; ownerId: string; goal: string; status: string; updatedAt: number; reply: string; error: string | null;
   steps: { id: string; tool: string; phase: string; result: string; mutation: boolean }[];
   checklist: { id: string; content: string; status: string }[] };
