@@ -150,3 +150,7 @@ git push origin fix/short-description
 ## 🏆 Recognition
 
 Every contributor lands in the release notes. Significant features get shoutouts in release announcements. This project runs on people who show up — thanks for showing up.
+
+The [README credits](README.md#contributors) keep one row per GitHub account. After a push to the default branch, the contributor workflow checks merged pull requests and direct contributions. It adds new names and keeps earlier credits even when someone no longer appears in GitHub’s list.
+
+To refresh locally, sign in to GitHub CLI and run `node scripts/update-contributors.mjs` from the repository root. Review the README diff before committing. You can add a description and PR links to an existing row. For proposals and other work outside commits, add a link under Community proposals.

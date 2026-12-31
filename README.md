@@ -36,7 +36,7 @@ It chats, edits, browses and runs your work on the computer — and rings your p
 - [🚀 Install](#-install)
 - [🧱 Stack](#-stack)
 - [🧪 Verification](#-verification)
-- [🤝 Community](#-community)
+- [🤝 Community](#-community) · [Contributors](#contributors)
 - [⭐ Star history](#-star-history)
 
 ---
@@ -196,8 +196,26 @@ New behavior ships with a regression test that fails without the fix, and UI wor
 
 ## 🤝 Community
 
-- [Pradyumna Parida (@Pradyumna-red)](https://github.com/Pradyumna-red) — the [codebase-tour skill](skills/codebase-tour/SKILL.md), our first community skill ([PR #69](https://github.com/akyourowngames/A.N.K.I.T.A/pull/69)).
-- [Flávio Martil (@flaviomartil)](https://github.com/flaviomartil) — safer connected-app permissions: per-app allow/ask/always/deny rules with a visible policy in Plugins ([PR #94](https://github.com/akyourowngames/A.N.K.I.T.A/pull/94)).
+### Contributors
+
+Thank you to everyone who has helped build Ankita. Each person gets a place here, regardless of commit count.
+
+<!-- contributors:start -->
+
+- [<img src="https://avatars.githubusercontent.com/u/123736861?s=64" width="32" height="32" alt="" /> **@akyourowngames**](https://github.com/akyourowngames) — Krish Verma, creator and maintainer.
+- [<img src="https://avatars.githubusercontent.com/u/199759237?s=64" width="32" height="32" alt="" /> **@Fikretsun**](https://github.com/Fikretsun) — Fixed a race that let multiple processes take the same file lock ([#108](https://github.com/akyourowngames/A.N.K.I.T.A/issues/108), [#109](https://github.com/akyourowngames/A.N.K.I.T.A/pull/109)).
+- [<img src="https://avatars.githubusercontent.com/u/60192455?s=64" width="32" height="32" alt="" /> **@flaviomartil**](https://github.com/flaviomartil) — Flávio Martil added verified skills, per-app permissions and support for multiple custom providers ([#93](https://github.com/akyourowngames/A.N.K.I.T.A/pull/93), [#94](https://github.com/akyourowngames/A.N.K.I.T.A/pull/94), [#95](https://github.com/akyourowngames/A.N.K.I.T.A/pull/95)).
+- [<img src="https://avatars.githubusercontent.com/u/266803699?s=64" width="32" height="32" alt="" /> **@Kartikey22196**](https://github.com/Kartikey22196) — Added ages to startup timings and dimmed stale measurements ([#110](https://github.com/akyourowngames/A.N.K.I.T.A/pull/110)).
+- [<img src="https://avatars.githubusercontent.com/u/29032600?s=64" width="32" height="32" alt="" /> **@NipunaRanasinghe**](https://github.com/NipunaRanasinghe) — Added the Awesome AI Agents badge to the README ([#81](https://github.com/akyourowngames/A.N.K.I.T.A/pull/81)).
+- [<img src="https://avatars.githubusercontent.com/u/256936659?s=64" width="32" height="32" alt="" /> **@Pradyumna-red**](https://github.com/Pradyumna-red) — Pradyumna Parida built [codebase-tour](skills/codebase-tour/SKILL.md), our first community skill ([#69](https://github.com/akyourowngames/A.N.K.I.T.A/pull/69)).
+
+<!-- contributors:end -->
+
+### Community proposals
+
+- [@ayushkli86](https://github.com/ayushkli86) proposed showing duplicate skill names in the terminal and Skills settings while preserving which skill loads ([#100](https://github.com/akyourowngames/A.N.K.I.T.A/issues/100#issuecomment-8178511660)).
+
+[GitHub contribution history](https://github.com/akyourowngames/A.N.K.I.T.A/graphs/contributors) · AI tools credited in commits include [Claude](https://github.com/claude) and [Copilot](https://github.com/apps/copilot-swe-agent).
 
 Issues and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before you start, and keep changes focused — small, verified diffs land fastest.
 

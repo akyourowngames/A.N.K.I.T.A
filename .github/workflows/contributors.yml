@@ -1,0 +1,32 @@
+name: Keep contributor credits visible
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: contributor-credits-${{ github.ref }}
+
+jobs:
+  credits:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - run: node --test test/core/contributors.test.mjs
+      - run: node scripts/update-contributors.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Commit new credits only
+        run: |
+          if ! git diff --quiet -- README.md; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'docs: welcome new contributors' -- README.md
+            git push
+          fi
