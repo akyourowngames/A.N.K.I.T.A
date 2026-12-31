@@ -12,6 +12,7 @@ import { startupProfile } from '../../src/core/startup-profile.mjs';
 import { IPC_CONTRACT } from '../../desktop/shared/version.mjs';
 
 const READY_MS = 15_000; // Milliseconds for the real local renderer to mount.
+const STALE_AGE_MS = 11 * 60 * 1000; // Milliseconds, one minute past the profiler's stale mark.
 
 test('real desktop skills page shows and refreshes the engine startup report', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-ui-'));
@@ -43,7 +44,14 @@ test('real desktop skills page shows and refreshes the engine startup report', a
   await page.getByText(/Startup timings \(ms\):.*skill ankita-dev/).waitFor();
   startupProfile.finish('plugin', 'late-fixture', startupProfile.now(), 'ready');
   await page.getByRole('button', { name: 'Refresh timings', exact: true }).click();
-  await page.getByText(/Startup timings \(ms\):.*late-fixture/).waitFor();
+  await page.getByText(/Startup timings \(ms\):.*late-fixture [\d.]+ ms, just now/).waitFor();
+  assert.equal(await page.locator('.startup-timing-stale').count(), 0, 'fresh rows are not dimmed');
+  startupProfile.records.get('plugin:late-fixture').recordedAt -= STALE_AGE_MS;
+  await page.getByRole('button', { name: 'Refresh timings', exact: true }).click();
+  const stale = page.locator('.startup-timing-stale');
+  await stale.waitFor();
+  assert.match(await stale.textContent(), /^plugin late-fixture [\d.]+ ms, 11m ago/);
+  assert.ok(Number(await stale.evaluate(row => getComputedStyle(row).opacity)) < 1, 'a stale row is dimmed');
   await page.getByRole('switch', { name: 'Disable ankita-dev', exact: true }).click();
   await page.getByRole('switch', { name: 'Enable ankita-dev', exact: true }).waitFor();
   assert.deepEqual(errors, []);

@@ -6,6 +6,9 @@ The real skill parser and MCP handshake record milliseconds, including failed
 loads. The interactive terminal prints a boot breakdown; desktop Plugins → Skills
 shows the same live report, with a refresh button for background connections.
 Each entry points to the existing MCP disable command or skill disable control.
+Each plugin and skill row shows how long ago it was measured, next to the
+duration. Desktop dims rows older than ten minutes; the terminal prints the
+report at boot, when every row is fresh.
 Repeated skill cache hits retain the original measurements; reloads replace them.
 Reports contain names, duration and status, not connection arguments or errors.
 

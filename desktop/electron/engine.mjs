@@ -834,8 +834,7 @@ export class DesktopEngine {
       .map(({ id, name, vendor, context, tools }) => ({ id, name, vendor, context, tools }));
     return [...(this.models || []).map(({ id, name, vendor, context, tools }) => ({ id, name, vendor, context, tools })), ...slots];
   }
-  getStartupProfile() { loadSkills(); return `${startupProfile.format()}
-${startupProfile.firstUseReport()}`; }
+  getStartupProfile() { loadSkills(); return [...startupProfile.segments(), { text: `\n${startupProfile.firstUseReport()}`, stale: false }]; }
   listSkills() {
     const disabled = new Set(this.desktopSettings.data.disabledSkills || []);
     return loadSkills().map(({ name, description, suggestedTools, body }) => ({ name, description, suggestedTools, body, enabled: !disabled.has(name) }));
